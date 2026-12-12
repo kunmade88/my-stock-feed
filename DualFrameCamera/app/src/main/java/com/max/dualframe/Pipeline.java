@@ -10,6 +10,8 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.concurrent.CountDownLatch;
 
@@ -18,6 +20,14 @@ import java.util.concurrent.CountDownLatch;
  * ① 미리보기(전체 + 크롭 테두리) ② 16:9 인코더 ③ 9:16 인코더에 각각 그린다.
  */
 final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
+    interface PhotoCallback {
+        /** GL 스레드에서 호출. pixels[i]는 sizes[i] 크기의 RGBA(아래 줄부터). */
+        void onPhotoCaptured(ByteBuffer[] pixels, int[][] sizes);
+    }
+
+    /** 사진 크기: 영상과 같은 16:9 1920×1080, 9:16 1080×1920. */
+    private static final int[][] PHOTO_SIZES = {{1920, 1080}, {1080, 1920}};
+
     private static final String TAG = "Pipeline";
 
     private static final String VERTEX_OES =
@@ -111,6 +121,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     private int recordRotation;
     private float[][] recordTexCoords;
     private long lastPtsNs;
+    private PhotoCallback pendingPhoto;
 
     private volatile int deviceRotation;
     private volatile int previewMode = MODE_RESULT;
@@ -220,6 +231,11 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         filter = f;
     }
 
+    /** 다음 카메라 프레임을 16:9·9:16으로 잘라 필터를 입힌 픽셀로 돌려준다. */
+    void takePhoto(PhotoCallback cb) {
+        handler.post(() -> pendingPhoto = cb);
+    }
+
     /** 지금까지 받은 카메라 프레임 수. 멈춤 감지용. */
     long frameCount() {
         return frameCount;
@@ -317,6 +333,17 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             }
         }
 
+        if (pendingPhoto != null) {
+            PhotoCallback cb = pendingPhoto;
+            pendingPhoto = null;
+            try {
+                capturePhoto(f, cb);
+            } catch (RuntimeException e) {
+                Log.e(TAG, "photo capture failed", e);
+                cb.onPhotoCaptured(null, null);
+            }
+        }
+
         DualRecorder r = recorder;
         if (r == null) return;
         try {
@@ -339,6 +366,45 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         } catch (RuntimeException e) {
             Log.e(TAG, "encode frame failed", e);
         }
+    }
+
+    /** 오프스크린 FBO에 크롭·필터를 그려 픽셀을 읽는다. */
+    private void capturePhoto(Filters.Filter f, PhotoCallback cb) {
+        egl.makeCurrent(pbuffer);
+        int rot = recorder != null ? recordRotation : deviceRotation;
+        float[] aspects = {FrameGeometry.ASPECT_LANDSCAPE, FrameGeometry.ASPECT_PORTRAIT};
+        ByteBuffer[] pixels = new ByteBuffer[2];
+        int[] tex = new int[1];
+        int[] fbo = new int[1];
+        for (int i = 0; i < 2; i++) {
+            int w = PHOTO_SIZES[i][0], h = PHOTO_SIZES[i][1];
+            GLES20.glGenTextures(1, tex, 0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0]);
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+            GLES20.glGenFramebuffers(1, fbo, 0);
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[0]);
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                    GLES20.GL_TEXTURE_2D, tex[0], 0);
+            try {
+                if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                    throw new RuntimeException("framebuffer incomplete");
+                }
+                GLES20.glViewport(0, 0, w, h);
+                drawOes(quadBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f);
+                ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
+                GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf);
+                pixels[i] = buf;
+            } finally {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                GLES20.glDeleteFramebuffers(1, fbo, 0);
+                GLES20.glDeleteTextures(1, tex, 0);
+            }
+        }
+        cb.onPhotoCaptured(pixels, PHOTO_SIZES);
     }
 
     private void drawPreview(Filters.Filter f) {

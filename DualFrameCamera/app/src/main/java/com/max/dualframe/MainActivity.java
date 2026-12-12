@@ -19,7 +19,11 @@ import android.widget.ImageButton;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity implements SurfaceHolder.Callback,
         CameraController.Listener, DualRecorder.Listener {
@@ -40,6 +44,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
     private long recordStartMs;
     private TextView viewModeButton, filterButton, filterName, switchButton;
     private boolean useFront;
+    private TextView photoButton;
+    private View flash;
+    private final ExecutorService photoExecutor = Executors.newSingleThreadExecutor();
+    private final Runnable photoTimeout = () -> photoButton.setEnabled(true);
     private int previewMode = Pipeline.MODE_RESULT;
     private int filterIndex;
     private boolean resumed;
@@ -105,6 +113,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             updateButtons();
         });
         filterButton.setOnClickListener(v -> changeFilter(1));
+        photoButton = findViewById(R.id.photo);
+        flash = findViewById(R.id.flash);
+        photoButton.setOnClickListener(v -> takePhoto());
         switchButton = findViewById(R.id.switch_camera);
         switchButton.setOnClickListener(v -> {
             if (recording || saving) return;
@@ -209,6 +220,37 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             Log.e(TAG, "camera start failed", e);
             status.setText("카메라 시작 실패: " + e.getMessage());
         }
+    }
+
+    private void takePhoto() {
+        if (pipeline == null) return;
+        photoButton.setEnabled(false);
+        main.postDelayed(photoTimeout, 4000); // 프레임이 안 오면 버튼을 되살린다.
+        flash.setAlpha(0.8f);
+        flash.setVisibility(View.VISIBLE);
+        flash.animate().alpha(0f).setDuration(250).withEndAction(() -> flash.setVisibility(View.GONE)).start();
+
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        String[] suffix = {"_16x9.jpg", "_9x16.jpg"};
+        pipeline.takePhoto((pixels, sizes) -> photoExecutor.execute(() -> {
+            int saved = 0;
+            if (pixels != null) {
+                for (int i = 0; i < pixels.length; i++) {
+                    if (PhotoSaver.save(getContentResolver(), "DualFrame_" + stamp + suffix[i],
+                            pixels[i], sizes[i][0], sizes[i][1])) {
+                        saved++;
+                    }
+                }
+            }
+            int count = saved;
+            main.post(() -> {
+                main.removeCallbacks(photoTimeout);
+                photoButton.setEnabled(true);
+                Toast.makeText(this, count == 2
+                        ? "16:9 · 9:16 사진 2장 저장 (Pictures/DualFrame)"
+                        : "사진 저장 " + count + "장", Toast.LENGTH_SHORT).show();
+            });
+        }));
     }
 
     private void restartCamera() {
