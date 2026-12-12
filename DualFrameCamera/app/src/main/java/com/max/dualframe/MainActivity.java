@@ -38,7 +38,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
     private boolean recording;
     private boolean saving;
     private long recordStartMs;
-    private TextView viewModeButton, filterButton, filterName;
+    private TextView viewModeButton, filterButton, filterName, switchButton;
+    private boolean useFront;
     private int previewMode = Pipeline.MODE_RESULT;
     private int filterIndex;
     private boolean resumed;
@@ -104,6 +105,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             updateButtons();
         });
         filterButton.setOnClickListener(v -> changeFilter(1));
+        switchButton = findViewById(R.id.switch_camera);
+        switchButton.setOnClickListener(v -> {
+            if (recording || saving) return;
+            useFront = !useFront;
+            restarts = 0;
+            restartCamera();
+            updateButtons();
+        });
+        try {
+            if (!camera.hasCamera(true)) switchButton.setVisibility(View.GONE);
+        } catch (Exception e) {
+            switchButton.setVisibility(View.GONE);
+        }
         GestureDetector swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
             public boolean onDown(MotionEvent e) {
@@ -185,7 +199,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             pipeline.setFilter(Filters.ALL[filterIndex]);
             lastFrameCount = -1;
             stalledSeconds = 0;
-            CameraController.Config cfg = camera.chooseConfig();
+            CameraController.Config cfg = camera.chooseConfig(useFront);
             pipeline.configureSource(cfg.size.getWidth(), cfg.size.getHeight(),
                     cfg.sensorOrientation, cfg.realtimeTimestamps);
             if (holder != null) pipeline.setPreviewSurface(holder.getSurface(), surfaceW, surfaceH);
@@ -221,6 +235,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
     private void updateButtons() {
         viewModeButton.setText(previewMode == Pipeline.MODE_RESULT ? "결과 보기" : "원본 보기");
         filterButton.setText(Filters.ALL[filterIndex].name);
+        switchButton.setText(useFront ? "후면으로" : "전면으로");
     }
 
     private void updateIdleStatus() {
@@ -253,6 +268,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         }
         recording = true;
         recordButton.setSelected(true);
+        switchButton.setEnabled(false);
         recordStartMs = SystemClock.elapsedRealtime();
         main.post(ticker);
     }
@@ -271,6 +287,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
     public void onRecordingSaved(int saved) {
         saving = false;
         recordButton.setEnabled(true);
+        switchButton.setEnabled(true);
         if (saved < 0) {
             // GL 스레드에서 시작 자체가 실패한 경우
             recording = false;

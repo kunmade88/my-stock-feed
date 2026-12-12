@@ -22,7 +22,7 @@ import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/** 후면 카메라를 열어 SurfaceTexture 하나로 프레임을 계속 보낸다. */
+/** 후면/전면 카메라를 열어 SurfaceTexture 하나로 프레임을 계속 보낸다. */
 final class CameraController {
     interface Listener {
         void onCameraError(String message);
@@ -33,6 +33,8 @@ final class CameraController {
         Size size;
         int sensorOrientation;
         boolean realtimeTimestamps;
+        boolean front;
+        boolean continuousAf;
         Range<Integer> fpsRange;
     }
 
@@ -55,15 +57,27 @@ final class CameraController {
         this.listener = listener;
     }
 
-    Config chooseConfig() throws CameraAccessException {
-        String chosen = null;
+    /** 해당 방향 카메라가 있는지. */
+    boolean hasCamera(boolean front) throws CameraAccessException {
+        return findCamera(front) != null;
+    }
+
+    private String findCamera(boolean front) throws CameraAccessException {
+        int want = front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
         for (String id : manager.getCameraIdList()) {
             Integer facing = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
-            if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
-                chosen = id;
-                break;
-            }
+            if (facing != null && facing == want) return id;
         }
+        return null;
+    }
+
+    /**
+     * 전면 카메라도 카메라 서비스가 버퍼 transform에 '기본 방향 회전 + 좌우 반전(거울)'을 넣어준다.
+     * 거울 영상에서도 기기 회전 보정 방향은 후면과 같으므로 크롭 계산은 그대로 쓴다.
+     * 저장 영상도 미리보기와 똑같이 거울 모드로 저장된다.
+     */
+    Config chooseConfig(boolean front) throws CameraAccessException {
+        String chosen = findCamera(front);
         if (chosen == null) chosen = manager.getCameraIdList()[0];
 
         CameraCharacteristics chars = manager.getCameraCharacteristics(chosen);
@@ -76,6 +90,15 @@ final class CameraController {
         Integer ts = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
         cfg.realtimeTimestamps = ts != null && ts == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
         cfg.fpsRange = chooseFps(chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES));
+        Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+        cfg.front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
+        // 전면 카메라는 고정 초점인 경우가 많아 지원할 때만 연속 AF를 켠다.
+        int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (afModes != null) {
+            for (int m : afModes) {
+                if (m == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO) cfg.continuousAf = true;
+            }
+        }
         return cfg;
     }
 
@@ -180,7 +203,9 @@ final class CameraController {
                                 CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
                                 b.addTarget(target);
                                 b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
-                                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                                if (cfg.continuousAf) {
+                                    b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                                }
                                 if (cfg.fpsRange != null) {
                                     b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, cfg.fpsRange);
                                 }
