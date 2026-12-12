@@ -1,0 +1,53 @@
+package com.max.dualframe;
+
+/**
+ * 감성 필터 프리셋. 셰이더 하나에 파라미터만 바꿔 끼운다(미리보기와 두 녹화 영상에 동일 적용).
+ * 수치는 출발점이며, 실제 화면을 보며 조정하는 값이다.
+ */
+final class Filters {
+    static final class Filter {
+        final String name;
+        final float exposure, contrast, saturation, temperature, tint, fade, vignette, grain;
+        final float[] shadow, highlight;
+
+        Filter(String name, float exposure, float contrast, float saturation, float temperature,
+               float tint, float fade, float vignette, float grain, float[] shadow, float[] highlight) {
+            this.name = name;
+            this.exposure = exposure;
+            this.contrast = contrast;
+            this.saturation = saturation;
+            this.temperature = temperature;
+            this.tint = tint;
+            this.fade = fade;
+            this.vignette = vignette;
+            this.grain = grain;
+            this.shadow = shadow;
+            this.highlight = highlight;
+        }
+    }
+
+    private static float[] rgb(float r, float g, float b) {
+        return new float[]{r, g, b};
+    }
+
+    private static final float[] NONE = rgb(0, 0, 0);
+
+    //                         이름          노출   대비   채도  색온도  틴트  페이드 비네팅 그레인  암부 색           명부 색
+    static final Filter[] ALL = {
+            new Filter("원본",       1.00f, 1.00f, 1.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, NONE, NONE),
+            // 음식
+            new Filter("맛있게",     1.04f, 1.08f, 1.25f, 0.25f, 0.00f, 0.00f, 0.15f, 0.00f, NONE, rgb(0.03f, 0.015f, 0f)),
+            new Filter("따뜻한 오후", 1.03f, 1.00f, 1.08f, 0.45f, 0.05f, 0.03f, 0.10f, 0.00f, NONE, rgb(0.04f, 0.02f, -0.02f)),
+            new Filter("카페",       1.02f, 0.94f, 0.92f, 0.20f, 0.00f, 0.06f, 0.20f, 0.02f, rgb(0.02f, 0.01f, 0f), rgb(0.03f, 0.02f, 0f)),
+            // 풍경
+            new Filter("청량",       1.06f, 1.05f, 1.15f, -0.35f, -0.03f, 0.02f, 0.00f, 0.00f, NONE, rgb(0f, 0.01f, 0.03f)),
+            new Filter("골든아워",   1.05f, 1.05f, 1.15f, 0.60f, 0.10f, 0.00f, 0.25f, 0.00f, NONE, rgb(0.06f, 0.03f, -0.03f)),
+            new Filter("시네마",     1.00f, 1.12f, 0.95f, 0.05f, 0.00f, 0.00f, 0.30f, 0.00f, rgb(-0.04f, 0.02f, 0.06f), rgb(0.06f, 0.02f, -0.04f)),
+            // 공통 감성
+            new Filter("필름",       1.00f, 0.92f, 0.90f, 0.15f, 0.00f, 0.08f, 0.20f, 0.05f, rgb(0f, 0.03f, 0.02f), rgb(0.03f, 0.02f, 0f)),
+            new Filter("빈티지",     1.00f, 0.90f, 0.60f, 0.30f, 0.00f, 0.12f, 0.35f, 0.06f, rgb(0.03f, 0.01f, 0.04f), rgb(0.05f, 0.03f, 0f)),
+            new Filter("흑백",       1.00f, 1.20f, 0.00f, 0.00f, 0.00f, 0.02f, 0.20f, 0.04f, NONE, NONE),
+    };
+
+    private Filters() {}
+}

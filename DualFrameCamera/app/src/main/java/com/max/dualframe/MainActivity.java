@@ -8,7 +8,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
 import android.view.OrientationEventListener;
+import android.view.View;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.WindowManager;
@@ -35,6 +38,40 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
     private boolean recording;
     private boolean saving;
     private long recordStartMs;
+    private TextView viewModeButton, filterButton, filterName;
+    private int previewMode = Pipeline.MODE_RESULT;
+    private int filterIndex;
+    private boolean resumed;
+    private long lastFrameCount = -1;
+    private int stalledSeconds;
+    private int restarts;
+
+    /** 카메라 프레임이 3초 이상 안 들어오면 카메라를 다시 연다(검은 화면 자동 복구). */
+    private final Runnable watchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            if (pipeline != null && !recording && !saving) {
+                long count = pipeline.frameCount();
+                if (count == lastFrameCount) {
+                    stalledSeconds++;
+                } else {
+                    stalledSeconds = 0;
+                    if (count > 30) restarts = 0;
+                }
+                lastFrameCount = count;
+                if (stalledSeconds >= 3 && restarts < 3) {
+                    restarts++;
+                    Log.w(TAG, "no camera frames, restarting (" + restarts + ")");
+                    status.setText("카메라 다시 연결 중…");
+                    restartCamera();
+                }
+            }
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    private final Runnable hideFilterName = () -> filterName.setVisibility(View.GONE);
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -57,6 +94,33 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         recordButton.setOnClickListener(v -> toggleRecording());
         SurfaceView preview = findViewById(R.id.preview);
         preview.getHolder().addCallback(this);
+
+        viewModeButton = findViewById(R.id.view_mode);
+        filterButton = findViewById(R.id.filter);
+        filterName = findViewById(R.id.filter_name);
+        viewModeButton.setOnClickListener(v -> {
+            previewMode = previewMode == Pipeline.MODE_RESULT ? Pipeline.MODE_SOURCE : Pipeline.MODE_RESULT;
+            if (pipeline != null) pipeline.setPreviewMode(previewMode);
+            updateButtons();
+        });
+        filterButton.setOnClickListener(v -> changeFilter(1));
+        GestureDetector swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent e) {
+                return true;
+            }
+
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                // 폰을 가로로 들면 화면 기준으로는 위아래 스와이프가 되므로 더 큰 축을 쓴다.
+                float v = Math.abs(vx) >= Math.abs(vy) ? vx : -vy;
+                if (Math.abs(v) < 600) return false;
+                changeFilter(v < 0 ? 1 : -1);
+                return true;
+            }
+        });
+        preview.setOnTouchListener((v, e) -> swipe.onTouchEvent(e));
+        updateButtons();
 
         camera = new CameraController(this, this);
         orientationListener = new OrientationEventListener(this) {
@@ -83,11 +147,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             return;
         }
         orientationListener.enable();
+        resumed = true;
+        restarts = 0;
         startCamera();
+        main.postDelayed(watchdog, 1000);
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
+        main.removeCallbacks(watchdog);
         if (recording) stopRecording();
         orientationListener.disable();
         camera.close();
@@ -112,6 +181,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         try {
             pipeline = new Pipeline();
             pipeline.setDeviceRotation(rotation);
+            pipeline.setPreviewMode(previewMode);
+            pipeline.setFilter(Filters.ALL[filterIndex]);
+            lastFrameCount = -1;
+            stalledSeconds = 0;
             CameraController.Config cfg = camera.chooseConfig();
             pipeline.configureSource(cfg.size.getWidth(), cfg.size.getHeight(),
                     cfg.sensorOrientation, cfg.realtimeTimestamps);
@@ -122,6 +195,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             Log.e(TAG, "camera start failed", e);
             status.setText("카메라 시작 실패: " + e.getMessage());
         }
+    }
+
+    private void restartCamera() {
+        camera.close();
+        if (pipeline != null) {
+            pipeline.release();
+            pipeline = null;
+        }
+        startCamera();
+    }
+
+    private void changeFilter(int step) {
+        int n = Filters.ALL.length;
+        filterIndex = ((filterIndex + step) % n + n) % n;
+        Filters.Filter f = Filters.ALL[filterIndex];
+        if (pipeline != null) pipeline.setFilter(f);
+        filterName.setText(f.name);
+        filterName.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideFilterName);
+        main.postDelayed(hideFilterName, 1000);
+        updateButtons();
+    }
+
+    private void updateButtons() {
+        viewModeButton.setText(previewMode == Pipeline.MODE_RESULT ? "결과 보기" : "원본 보기");
+        filterButton.setText(Filters.ALL[filterIndex].name);
     }
 
     private void updateIdleStatus() {

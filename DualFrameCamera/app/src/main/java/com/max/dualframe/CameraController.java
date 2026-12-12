@@ -19,6 +19,8 @@ import android.util.Size;
 import android.view.Surface;
 
 import java.util.Collections;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** 후면 카메라를 열어 SurfaceTexture 하나로 프레임을 계속 보낸다. */
 final class CameraController {
@@ -36,6 +38,8 @@ final class CameraController {
 
     private static final String TAG = "CameraController";
     private static final long MAX_FRAME_DURATION_NS = 33_400_000L; // 30fps 이상
+    /** 4:3 원본 최대 폭. 1920×1440보다 크면 어느 방향으로 들어도 두 크롭이 1080p에 가까워진다. */
+    private static final int MAX_SOURCE_WIDTH = 3264;
 
     private final CameraManager manager;
     private final Listener listener;
@@ -44,6 +48,7 @@ final class CameraController {
     private CameraDevice device;
     private CameraCaptureSession session;
     private volatile boolean closed;
+    private CountDownLatch closedLatch;
 
     CameraController(Context context, Listener listener) {
         this.manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
@@ -75,7 +80,7 @@ final class CameraController {
     }
 
     /**
-     * 4:3 원본이 가장 유리하다. 2560×1920이면 세로로 들든 가로로 들든
+     * 4:3 원본이 가장 유리하다. 2560×1920 이상이면 세로로 들든 가로로 들든
      * 16:9·9:16 크롭이 모두 1080p 이상으로 나온다. 30fps를 못 내는 크기는 제외.
      */
     private static Size chooseSize(StreamConfigurationMap map) {
@@ -83,7 +88,7 @@ final class CameraController {
         Size best = null;
         for (Size s : sizes) {
             if (s.getWidth() * 3 != s.getHeight() * 4) continue;
-            if (s.getWidth() > 2560 || s.getWidth() < 1280) continue;
+            if (s.getWidth() > MAX_SOURCE_WIDTH || s.getWidth() < 1280) continue;
             if (!fast(map, s)) continue;
             if (best == null || area(s) > area(best)) best = s;
         }
@@ -123,6 +128,10 @@ final class CameraController {
 
     @SuppressLint("MissingPermission") // MainActivity가 CAMERA 권한을 확인한 뒤 호출한다.
     void open(Config cfg, Surface target) throws CameraAccessException {
+        // 이전 close()에서 켜진 플래그를 되돌린다. (이게 남아 있으면 재개 시 카메라가 열리자마자 닫혀 검은 화면이 됨)
+        closed = false;
+        closedLatch = new CountDownLatch(1);
+        CountDownLatch latch = closedLatch;
         thread = new HandlerThread("camera");
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -138,16 +147,22 @@ final class CameraController {
             }
 
             @Override
+            public void onClosed(CameraDevice camera) {
+                latch.countDown();
+            }
+
+            @Override
             public void onDisconnected(CameraDevice camera) {
                 camera.close();
                 device = null;
+                if (!closed) listener.onCameraError("카메라 연결이 끊겼습니다");
             }
 
             @Override
             public void onError(CameraDevice camera, int error) {
                 camera.close();
                 device = null;
-                listener.onCameraError("카메라 오류 " + error);
+                if (!closed) listener.onCameraError("카메라 오류 " + error);
             }
         }, handler);
     }
@@ -202,8 +217,16 @@ final class CameraController {
             if (device != null) {
                 device.close();
                 device = null;
+            } else {
+                closedLatch.countDown(); // 아직 열리기 전: onOpened에서 바로 닫는다.
             }
         });
+        // 다음 openCamera가 '사용 중' 오류를 내지 않도록 실제로 닫힐 때까지 기다린다.
+        try {
+            closedLatch.await(1, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         thread.quitSafely();
         try {
             thread.join(1000);

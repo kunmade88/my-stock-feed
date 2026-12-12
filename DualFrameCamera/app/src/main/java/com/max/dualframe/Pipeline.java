@@ -24,18 +24,45 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "uniform mat4 uTexMatrix;\n" +
             "attribute vec4 aPos;\n" +
             "attribute vec4 aTex;\n" +
+            "attribute vec2 aFrame;\n" +
             "varying vec2 vTex;\n" +
+            "varying vec2 vFrame;\n" +
             "void main() {\n" +
             "  gl_Position = aPos;\n" +
             "  vTex = (uTexMatrix * aTex).xy;\n" +
+            "  vFrame = aFrame;\n" +
             "}\n";
+    /** 필터 셰이더. vFrame은 결과 영상 안의 위치(0..1)로 비네팅·그레인에 쓴다. */
     private static final String FRAGMENT_OES =
             "#extension GL_OES_EGL_image_external : require\n" +
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
             "precision mediump float;\n" +
+            "#endif\n" +
             "varying vec2 vTex;\n" +
+            "varying vec2 vFrame;\n" +
             "uniform samplerExternalOES sTex;\n" +
+            "uniform vec4 uTone;\n" +    // 노출, 대비, 채도, 페이드
+            "uniform vec4 uColor;\n" +   // 색온도, 틴트, 비네팅, 그레인
+            "uniform vec3 uShadow;\n" +
+            "uniform vec3 uHighlight;\n" +
+            "uniform float uSeed;\n" +
+            "const vec3 LUMA = vec3(0.299, 0.587, 0.114);\n" +
             "void main() {\n" +
-            "  gl_FragColor = texture2D(sTex, vTex);\n" +
+            "  vec3 c = texture2D(sTex, vTex).rgb * uTone.x;\n" +
+            "  c += vec3(uColor.x * 0.10, uColor.y * 0.05, -uColor.x * 0.10);\n" +
+            "  float l = dot(c, LUMA);\n" +
+            "  c = mix(vec3(l), c, uTone.z);\n" +
+            "  c = (c - 0.5) * uTone.y + 0.5;\n" +
+            "  l = clamp(dot(c, LUMA), 0.0, 1.0);\n" +
+            "  c += uShadow * (1.0 - l) + uHighlight * l;\n" +
+            "  c = uTone.w + c * (1.0 - uTone.w);\n" +
+            "  float d = distance(vFrame, vec2(0.5));\n" +
+            "  c *= mix(1.0, smoothstep(0.85, 0.30, d), uColor.z);\n" +
+            "  float n = fract(sin(dot(vFrame + uSeed, vec2(12.9898, 78.233))) * 43758.5453);\n" +
+            "  c += (n - 0.5) * uColor.w;\n" +
+            "  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
             "}\n";
     private static final String VERTEX_COLOR =
             "attribute vec4 aPos;\n" +
@@ -54,11 +81,16 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     private static final float[] YELLOW = {1f, 0.84f, 0.31f, 1f};
     private static final float[] CYAN = {0.30f, 0.82f, 0.88f, 1f};
 
+    static final int MODE_SOURCE = 0; // 원본 전체 + 크롭 테두리
+    static final int MODE_RESULT = 1; // 16:9·9:16 결과를 한 화면에
+
     private final HandlerThread thread;
     private final Handler handler;
     private final float[] texMatrix = new float[16];
     private final FloatBuffer quadBuf = GlUtil.floatBuffer(8);
     private final FloatBuffer texBuf = GlUtil.floatBuffer(8);
+    private final FloatBuffer posBuf = GlUtil.floatBuffer(8);
+    private final FloatBuffer frameBuf = GlUtil.floatBuffer(8);
     private final FloatBuffer lineBuf = GlUtil.floatBuffer(8);
 
     // 아래는 모두 GL 스레드 전용
@@ -66,7 +98,10 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     private EGLSurface pbuffer;
     private SurfaceTexture surfaceTexture;
     private Surface cameraSurface;
-    private int oesProgram, oesPos, oesTex, oesMatrix;
+    private int oesProgram, oesPos, oesTex, oesFrame, oesMatrix;
+    private int uTone, uColor, uShadow, uHighlight, uSeed;
+    private Surface previewTarget;
+    private long previewRetryAtMs;
     private int colorProgram, colorPos, colorColor;
     private EGLSurface previewSurface;
     private int previewW, previewH;
@@ -78,6 +113,9 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     private long lastPtsNs;
 
     private volatile int deviceRotation;
+    private volatile int previewMode = MODE_RESULT;
+    private volatile Filters.Filter filter = Filters.ALL[0];
+    private volatile long frameCount;
 
     Pipeline() {
         thread = new HandlerThread("gl");
@@ -94,11 +132,18 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         oesProgram = GlUtil.createProgram(VERTEX_OES, FRAGMENT_OES);
         oesPos = GLES20.glGetAttribLocation(oesProgram, "aPos");
         oesTex = GLES20.glGetAttribLocation(oesProgram, "aTex");
+        oesFrame = GLES20.glGetAttribLocation(oesProgram, "aFrame");
         oesMatrix = GLES20.glGetUniformLocation(oesProgram, "uTexMatrix");
+        uTone = GLES20.glGetUniformLocation(oesProgram, "uTone");
+        uColor = GLES20.glGetUniformLocation(oesProgram, "uColor");
+        uShadow = GLES20.glGetUniformLocation(oesProgram, "uShadow");
+        uHighlight = GLES20.glGetUniformLocation(oesProgram, "uHighlight");
+        uSeed = GLES20.glGetUniformLocation(oesProgram, "uSeed");
         colorProgram = GlUtil.createProgram(VERTEX_COLOR, FRAGMENT_COLOR);
         colorPos = GLES20.glGetAttribLocation(colorProgram, "aPos");
         colorColor = GLES20.glGetUniformLocation(colorProgram, "uColor");
         quadBuf.put(QUAD).position(0);
+        frameBuf.put(FULL_TEX).position(0);
 
         int tex = GlUtil.createOesTexture();
         surfaceTexture = new SurfaceTexture(tex);
@@ -124,14 +169,24 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     void setPreviewSurface(Surface surface, int width, int height) {
         handler.post(() -> {
             releasePreview();
-            try {
-                previewSurface = egl.createWindowSurface(surface);
-                previewW = width;
-                previewH = height;
-            } catch (RuntimeException e) {
-                Log.e(TAG, "preview surface failed", e);
-            }
+            previewTarget = surface;
+            previewW = width;
+            previewH = height;
+            ensurePreview();
         });
+    }
+
+    /** 미리보기 EGL Surface가 없으면 만든다. 실패하면 1초 뒤 다시 시도한다. */
+    private void ensurePreview() {
+        if (previewSurface != null || previewTarget == null || !previewTarget.isValid()) return;
+        long now = SystemClock.uptimeMillis();
+        if (now < previewRetryAtMs) return;
+        try {
+            previewSurface = egl.createWindowSurface(previewTarget);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "preview surface failed, will retry", e);
+            previewRetryAtMs = now + 1000;
+        }
     }
 
     /** SurfaceView가 사라지기 전에 반드시 끝나야 하므로 동기 호출. */
@@ -140,6 +195,11 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     }
 
     private void releasePreview() {
+        previewTarget = null;
+        dropPreviewSurface();
+    }
+
+    private void dropPreviewSurface() {
         if (previewSurface != null) {
             egl.makeCurrent(pbuffer);
             egl.releaseSurface(previewSurface);
@@ -150,6 +210,19 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     /** 0/90/180/270. 녹화 중에는 녹화 시작 때 값으로 고정된다. */
     void setDeviceRotation(int rotation) {
         deviceRotation = rotation;
+    }
+
+    void setPreviewMode(int mode) {
+        previewMode = mode;
+    }
+
+    void setFilter(Filters.Filter f) {
+        filter = f;
+    }
+
+    /** 지금까지 받은 카메라 프레임 수. 멈춤 감지용. */
+    long frameCount() {
+        return frameCount;
     }
 
     int[] sourceSize() {
@@ -219,46 +292,76 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     public void onFrameAvailable(SurfaceTexture st) {
         if (egl == null) return;
         try {
-            egl.makeCurrent(previewSurface != null ? previewSurface : pbuffer);
+            // 프레임은 반드시 소비해야 카메라가 멈추지 않는다.
+            egl.makeCurrent(pbuffer);
             surfaceTexture.updateTexImage();
             surfaceTexture.getTransformMatrix(texMatrix);
-            long ts = surfaceTexture.getTimestamp();
-
-            if (previewSurface != null) {
-                drawPreview();
-                egl.swapBuffers(previewSurface);
-            }
-
-            DualRecorder r = recorder;
-            if (r != null) {
-                // 오디오와 같은 System.nanoTime() 기준으로 맞춘다.
-                long ptsNs = realtimeTimestamps
-                        ? ts - (SystemClock.elapsedRealtimeNanos() - System.nanoTime())
-                        : ts;
-                if (ptsNs <= lastPtsNs) return;
-                lastPtsNs = ptsNs;
-                for (int i = 0; i < r.encoders.length; i++) {
-                    VideoEncoder enc = r.encoders[i];
-                    egl.makeCurrent(enc.eglSurface);
-                    GLES20.glViewport(0, 0, enc.width, enc.height);
-                    drawOes(recordTexCoords[i]);
-                    egl.setPresentationTime(enc.eglSurface, ptsNs);
-                    egl.swapBuffers(enc.eglSurface);
-                    enc.drain(false);
-                }
-                r.onVideoFrame(ptsNs / 1000);
-            }
         } catch (RuntimeException e) {
-            Log.e(TAG, "frame failed", e);
+            Log.e(TAG, "updateTexImage failed", e);
+            return;
+        }
+        frameCount++;
+        long ts = surfaceTexture.getTimestamp();
+        Filters.Filter f = filter;
+
+        ensurePreview();
+        if (previewSurface != null) {
+            try {
+                egl.makeCurrent(previewSurface);
+                drawPreview(f);
+                if (!egl.swapBuffers(previewSurface)) throw new RuntimeException("swap failed");
+            } catch (RuntimeException e) {
+                Log.w(TAG, "preview draw failed, recreating", e);
+                dropPreviewSurface();
+                previewRetryAtMs = SystemClock.uptimeMillis() + 300;
+            }
+        }
+
+        DualRecorder r = recorder;
+        if (r == null) return;
+        try {
+            // 오디오와 같은 System.nanoTime() 기준으로 맞춘다.
+            long ptsNs = realtimeTimestamps
+                    ? ts - (SystemClock.elapsedRealtimeNanos() - System.nanoTime())
+                    : ts;
+            if (ptsNs <= lastPtsNs) return;
+            lastPtsNs = ptsNs;
+            for (int i = 0; i < r.encoders.length; i++) {
+                VideoEncoder enc = r.encoders[i];
+                egl.makeCurrent(enc.eglSurface);
+                GLES20.glViewport(0, 0, enc.width, enc.height);
+                drawOes(quadBuf, recordTexCoords[i], f);
+                egl.setPresentationTime(enc.eglSurface, ptsNs);
+                egl.swapBuffers(enc.eglSurface);
+                enc.drain(false);
+            }
+            r.onVideoFrame(ptsNs / 1000);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "encode frame failed", e);
         }
     }
 
-    private void drawPreview() {
+    private void drawPreview(Filters.Filter f) {
         GLES20.glViewport(0, 0, previewW, previewH);
         GLES20.glClearColor(0f, 0f, 0f, 1f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        int rot = recorder != null ? recordRotation : deviceRotation;
 
-        // 원본 전체를 화면에 맞춰(레터박스) 보여준다.
+        if (previewMode == MODE_RESULT) {
+            // 상태 글자(위 10%)와 버튼(아래 22%)을 피해 두 결과를 같은 배율로 배치
+            float[][] panels = FrameGeometry.splitLayout(previewW, previewH, rot, 0.10f, 0.22f);
+            float[] aspects = {FrameGeometry.ASPECT_LANDSCAPE, FrameGeometry.ASPECT_PORTRAIT};
+            float[][] colors = {YELLOW, CYAN};
+            for (int i = 0; i < 2; i++) {
+                posBuf.position(0);
+                posBuf.put(panels[i]).position(0);
+                drawOes(posBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f);
+                drawLoop(FrameGeometry.stripToLoop(panels[i]), colors[i], 3f);
+            }
+            return;
+        }
+
+        // 원본 전체를 화면에 맞춰(레터박스) 보여주고 크롭 테두리를 겹친다.
         float srcAspect = srcW / (float) srcH;
         float viewAspect = previewW / (float) previewH;
         int vw, vh;
@@ -270,37 +373,48 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             vw = Math.round(previewH * srcAspect);
         }
         GLES20.glViewport((previewW - vw) / 2, (previewH - vh) / 2, vw, vh);
-        drawOes(FULL_TEX);
-
-        int rot = recorder != null ? recordRotation : deviceRotation;
+        drawOes(quadBuf, FULL_TEX, f);
         drawOutline(FrameGeometry.cropOutline(srcW, srcH, rot, FrameGeometry.ASPECT_LANDSCAPE), YELLOW);
         drawOutline(FrameGeometry.cropOutline(srcW, srcH, rot, FrameGeometry.ASPECT_PORTRAIT), CYAN);
     }
 
-    private void drawOes(float[] texCoords) {
+    private void drawOes(FloatBuffer positions, float[] texCoords, Filters.Filter f) {
         GLES20.glUseProgram(oesProgram);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glUniformMatrix4fv(oesMatrix, 1, false, texMatrix, 0);
+        GLES20.glUniform4f(uTone, f.exposure, f.contrast, f.saturation, f.fade);
+        GLES20.glUniform4f(uColor, f.temperature, f.tint, f.vignette, f.grain);
+        GLES20.glUniform3fv(uShadow, 1, f.shadow, 0);
+        GLES20.glUniform3fv(uHighlight, 1, f.highlight, 0);
+        GLES20.glUniform1f(uSeed, (frameCount % 97) * 0.013f);
         texBuf.position(0);
         texBuf.put(texCoords).position(0);
+        positions.position(0);
         GLES20.glEnableVertexAttribArray(oesPos);
-        GLES20.glVertexAttribPointer(oesPos, 2, GLES20.GL_FLOAT, false, 0, quadBuf);
+        GLES20.glVertexAttribPointer(oesPos, 2, GLES20.GL_FLOAT, false, 0, positions);
         GLES20.glEnableVertexAttribArray(oesTex);
         GLES20.glVertexAttribPointer(oesTex, 2, GLES20.GL_FLOAT, false, 0, texBuf);
+        GLES20.glEnableVertexAttribArray(oesFrame);
+        GLES20.glVertexAttribPointer(oesFrame, 2, GLES20.GL_FLOAT, false, 0, frameBuf);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         GLES20.glDisableVertexAttribArray(oesPos);
         GLES20.glDisableVertexAttribArray(oesTex);
+        GLES20.glDisableVertexAttribArray(oesFrame);
     }
 
     /** source 좌표(0..1) 사각형 테두리를 현재 viewport에 그린다. */
     private void drawOutline(float[] srcCoords, float[] color) {
         float[] ndc = new float[8];
         for (int i = 0; i < 8; i++) ndc[i] = srcCoords[i] * 2f - 1f;
+        drawLoop(ndc, color, 6f);
+    }
+
+    private void drawLoop(float[] ndc, float[] color, float width) {
         GLES20.glUseProgram(colorProgram);
         GLES20.glUniform4fv(colorColor, 1, color, 0);
         lineBuf.position(0);
         lineBuf.put(ndc).position(0);
-        GLES20.glLineWidth(6f);
+        GLES20.glLineWidth(width);
         GLES20.glEnableVertexAttribArray(colorPos);
         GLES20.glVertexAttribPointer(colorPos, 2, GLES20.GL_FLOAT, false, 0, lineBuf);
         GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, 4);
