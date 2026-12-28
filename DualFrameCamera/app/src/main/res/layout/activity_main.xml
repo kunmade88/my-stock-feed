@@ -107,6 +107,15 @@
         android:text="사진 촬영" />
 
     <TextView
+        android:id="@+id/editor"
+        style="@style/SideButton"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="24dp"
+        android:layout_marginBottom="160dp"
+        android:text="브이로그 편집"
+        android:textColor="#FFD54F" />
+
+    <TextView
         android:id="@+id/view_mode"
         style="@style/SideButton"
         android:layout_gravity="bottom|start"

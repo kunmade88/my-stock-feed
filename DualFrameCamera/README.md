@@ -13,6 +13,7 @@ GitHub 저장소의 **Releases → `DualFrame (latest build)` → `DualFrame.apk
 - **설정 칩(위쪽)**: 격자(3분할, 화면에만) · 손떨림 보정 · 타이머(끔/3초/10초) · 날짜 스탬프(자동=캠코더 필터일 때만 / 켬 / 끔). 설정은 앱을 다시 열어도 유지된다.
 - **사진 촬영**: 왼쪽 아래 위쪽 버튼. 16:9(1920×1080)·9:16(1080×1920) JPEG 2장이 필터 적용된 채 `Pictures/DualFrame`에 저장된다.
 - **전면/후면 전환**: 오른쪽 아래 위쪽 버튼. 전면은 미리보기처럼 거울 모드로 저장된다.
+- **브이로그 편집**(왼쪽 아래 노란 버튼): 영상 여러 개를 골라 하나로 잇는다. 촬영 시간순 자동 정렬, ▲▼로 순서 변경. 결과 비율 16:9(유튜브)/9:16(쇼츠·릴스), 꽉 채우기/여백 맞추기. 타자기 글꼴(한글·영문)로 제목(처음 4초)과 클립별 자막, 타이핑 효과. 저장: `Movies/DualFrame/Vlog_날짜.mp4`.
 - 카메라 프레임이 3초 이상 끊기면 자동으로 다시 연결한다.
 - 폰을 세로·가로 어느 쪽으로 들어도 된다. 녹화 시작 순간의 방향으로 고정된다.
 - 저장 위치: `Movies/DualFrame/DualFrame_날짜_16x9.mp4`, `..._9x16.mp4`
@@ -29,3 +30,7 @@ GitHub 저장소의 **Releases → `DualFrame (latest build)` → `DualFrame.apk
 | `AudioCapture` | AAC 48kHz 하나를 두 파일에 같이 기록 |
 | `MuxerSink` | mp4 저장 (MediaStore) |
 | `DualRecorder` | 녹화 한 번의 수명 관리 |
+| `EditorActivity` | 브이로그 편집 화면(클립 선택·순서·자막·제목) |
+| `VlogExporter` | 클립 디코딩 → GL(회전·비율·글자) → H.264 인코딩으로 하나의 mp4 |
+| `AudioTrackBuilder` | 클립 소리를 48kHz 스테레오로 맞춰 잇고 AAC 인코딩(무음 채움 포함) |
+| `TextOverlay`, `VlogFonts` | 타자기 글꼴(Special Elite+송명 / Courier Prime+나눔고딕코딩, OFL·Apache) 자막 렌더링 |

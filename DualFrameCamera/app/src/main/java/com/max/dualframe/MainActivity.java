@@ -165,6 +165,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         recordButton.setOnClickListener(v -> onRecordPressed());
         photoButton = findViewById(R.id.photo);
         photoButton.setOnClickListener(v -> onPhotoPressed());
+        findViewById(R.id.editor).setOnClickListener(v -> {
+            if (recording || saving) return;
+            startActivity(new android.content.Intent(this, EditorActivity.class));
+        });
 
         viewModeButton = findViewById(R.id.view_mode);
         viewModeButton.setOnClickListener(v -> {
