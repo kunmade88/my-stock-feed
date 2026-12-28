@@ -30,7 +30,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
 
     private static final String TAG = "Pipeline";
 
-    private static final String VERTEX_OES =
+    static final String VERTEX_OES =
             "uniform mat4 uTexMatrix;\n" +
             "attribute vec4 aPos;\n" +
             "attribute vec4 aTex;\n" +
@@ -49,7 +49,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "  vDy = (uTexMatrix * vec4(uDirY, 0.0, 0.0)).xy;\n" +
             "}\n";
     /** 필터 셰이더. vFrame은 결과 영상 안의 위치(0..1)로 비네팅·그레인에 쓴다. */
-    private static final String FRAGMENT_OES =
+    static final String FRAGMENT_OES =
             "#extension GL_OES_EGL_image_external : require\n" +
             "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
             "precision highp float;\n" +

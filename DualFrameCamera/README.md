@@ -13,7 +13,15 @@ GitHub 저장소의 **Releases → `DualFrame (latest build)` → `DualFrame.apk
 - **설정 칩(위쪽)**: 격자(3분할, 화면에만) · 손떨림 보정 · 타이머(끔/3초/10초) · 날짜 스탬프(자동=캠코더 필터일 때만 / 켬 / 끔). 설정은 앱을 다시 열어도 유지된다.
 - **사진 촬영**: 왼쪽 아래 위쪽 버튼. 16:9(1920×1080)·9:16(1080×1920) JPEG 2장이 필터 적용된 채 `Pictures/DualFrame`에 저장된다.
 - **전면/후면 전환**: 오른쪽 아래 위쪽 버튼. 전면은 미리보기처럼 거울 모드로 저장된다.
-- **브이로그 편집**(왼쪽 아래 노란 버튼): 영상 여러 개를 골라 하나로 잇는다. 촬영 시간순 자동 정렬, ▲▼로 순서 변경. 결과 비율 16:9(유튜브)/9:16(쇼츠·릴스), 꽉 채우기/여백 맞추기. 타자기 글꼴(한글·영문)로 제목(처음 4초)과 클립별 자막, 타이핑 효과. 저장: `Movies/DualFrame/Vlog_날짜.mp4`.
+- **브이로그 편집**(촬영 화면 왼쪽 아래 노란 버튼)
+  - 영상·사진 여러 개 선택(Android 13+ 체크형 갤러리 선택기), 촬영 시간순 자동 정렬, 편집 내용 자동 저장
+  - 클립별: 앞뒤 자르기, 사진 길이·천천히 확대(Ken Burns), 장면 전환(디졸브·페이드·화이트·슬라이드·줌)
+  - 글자 여러 개: 글꼴 6종(타자기, 타자기 깔끔, 노토 산스, 노토 산스 굵게, 프리젠테이션, 프리젠테이션 굵게), 크기, 색 7종, 배경(그림자·외곽선·박스·반투명 띠), 위치(끌어서 이동), 표시 시간, 타이핑 효과
+  - 스티커: 사진(PNG 투명 배경 유지) 또는 클립보드 붙여넣기(갤럭시 갤러리 '대상 복사'), 끌어서 이동·두 손가락 크기
+  - 배경음악(반복, 페이드 인/아웃, 볼륨) + 원본 소리 볼륨 + 효과음(내장 5종·내 파일, 위치 지정)
+  - 필터 전체 적용, 영화 화면비(2.39:1 / 4:5) + 시작·끝 페이드, '시네마틱 한 번에 적용'
+  - ✨ AI 자동편집: 장면을 Claude(claude-opus-5-6)에 보내 순서·자르기·흔들린 장면 제외·자막·제목·필터·전환을 받아 적용, 되돌리기 가능. 설정에서 Anthropic API 키 입력 필요
+  - 저장: `Movies/DualFrame/Vlog_날짜.mp4` (16:9 1920×1080 또는 9:16 1080×1920)
 - 카메라 프레임이 3초 이상 끊기면 자동으로 다시 연결한다.
 - 폰을 세로·가로 어느 쪽으로 들어도 된다. 녹화 시작 순간의 방향으로 고정된다.
 - 저장 위치: `Movies/DualFrame/DualFrame_날짜_16x9.mp4`, `..._9x16.mp4`
@@ -30,7 +38,11 @@ GitHub 저장소의 **Releases → `DualFrame (latest build)` → `DualFrame.apk
 | `AudioCapture` | AAC 48kHz 하나를 두 파일에 같이 기록 |
 | `MuxerSink` | mp4 저장 (MediaStore) |
 | `DualRecorder` | 녹화 한 번의 수명 관리 |
-| `EditorActivity` | 브이로그 편집 화면(클립 선택·순서·자막·제목) |
-| `VlogExporter` | 클립 디코딩 → GL(회전·비율·글자) → H.264 인코딩으로 하나의 mp4 |
-| `AudioTrackBuilder` | 클립 소리를 48kHz 스테레오로 맞춰 잇고 AAC 인코딩(무음 채움 포함) |
-| `TextOverlay`, `VlogFonts` | 타자기 글꼴(Special Elite+송명 / Courier Prime+나눔고딕코딩, OFL·Apache) 자막 렌더링 |
+| `EditorActivity` | 브이로그 편집 메인(클립 목록·AI·화면·제목·음악·내보내기) |
+| `ClipEditorActivity`, `OverlayPreviewView` | 클립 편집(자르기·전환·글자·스티커·효과음)과 끌어서 배치하는 미리보기 |
+| `Project` | 편집 타임라인 데이터, JSON 자동 저장 |
+| `VlogExporter` | 디코딩/사진 → FBO → 장면 전환 → 필터 → 영화 띠 → 글자·스티커 → H.264 |
+| `AudioMixer`, `PcmStream` | 클립 소리·배경음악·효과음을 48kHz 스테레오로 섞어 AAC |
+| `AiEditor` | 장면 추출 → Claude Messages API(구조화 출력) → 편집안 적용 |
+| `MediaHelper`, `Ui` | 갤러리 선택·썸네일·스티커 저장, 코드 UI 도우미 |
+| `TextOverlay`, `VlogFonts` | 글자 렌더링(색·배경), 글꼴(Special Elite+송명, Courier Prime+나눔고딕코딩, Noto Sans KR, Freesentation; OFL·Apache) |

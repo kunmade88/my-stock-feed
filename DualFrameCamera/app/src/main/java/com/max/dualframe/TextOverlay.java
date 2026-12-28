@@ -3,60 +3,106 @@ package com.max.dualframe;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 
 /**
- * 자막·제목 비트맵. 흰 글자 + 그림자, 가운데 정렬, 여러 줄 자동 줄바꿈.
+ * 글자 비트맵. 색상 + 배경 스타일(그림자/외곽선/박스)로 그리고, 여러 줄은 자동 줄바꿈.
  * 타이핑 효과일 때는 보이는 글자 수만큼 그리고 끝에 커서(_)를 붙인다.
  */
 final class TextOverlay {
     /** 글자 하나가 찍히는 간격. */
     static final long TYPE_INTERVAL_US = 70_000;
 
-    private final TextPaint paint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
+    static final String[] COLOR_NAMES = {"흰색", "노랑", "검정", "핑크", "민트", "하늘", "주황"};
+    static final int[] COLORS = {0xFFFFFFFF, 0xFFFFE14D, 0xFF111111, 0xFFFF8FB8, 0xFF7CF5C8, 0xFF8FD3FF, 0xFFFFA64D};
+    static final String[] STYLE_NAMES = {"그림자", "외곽선", "박스", "반투명 띠", "없음"};
+    static final int STYLE_SHADOW = 0, STYLE_OUTLINE = 1, STYLE_BOX = 2, STYLE_BAND = 3, STYLE_PLAIN = 4;
 
-    TextOverlay(Typeface typeface) {
-        paint.setTypeface(typeface);
-        paint.setColor(Color.WHITE);
-    }
+    private final TextPaint paint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
+    private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     /** 경과 시간에 따라 보이는 글자 수. 커서 깜빡임은 0.5초 주기. */
     static String visibleText(String text, long elapsedUs, boolean typing) {
         if (!typing) return text;
-        int n = (int) Math.min(text.length(), elapsedUs / TYPE_INTERVAL_US);
+        int n = (int) Math.max(0, Math.min(text.length(), elapsedUs / TYPE_INTERVAL_US));
         String shown = text.substring(0, n);
         boolean typingNow = n < text.length();
         boolean cursorOn = (elapsedUs / 500_000) % 2 == 0;
-        // 다 친 뒤에도 1.5초 정도 커서를 깜빡여 타자기 느낌을 남긴다.
         long doneFor = elapsedUs - text.length() * TYPE_INTERVAL_US;
         if (typingNow || (doneFor < 1_500_000 && cursorOn)) return shown + "_";
         return shown;
     }
 
+    static int colorAt(int index) {
+        return COLORS[Math.max(0, Math.min(COLORS.length - 1, index))];
+    }
+
+    /** 밝은 글자엔 어두운 배경, 어두운 글자엔 밝은 배경. */
+    private static int contrastFor(int color) {
+        int l = (Color.red(color) * 299 + Color.green(color) * 587 + Color.blue(color) * 114) / 1000;
+        return l > 140 ? 0xFF000000 : 0xFFFFFFFF;
+    }
+
     /**
-     * @param textSizePx 글자 크기
-     * @param maxWidthPx 줄바꿈 폭
      * @return 글자를 담은 투명 배경 비트맵(빈 문자열이면 null)
      */
-    Bitmap render(String text, float textSizePx, int maxWidthPx) {
+    Bitmap render(String text, Typeface typeface, float textSizePx, int maxWidthPx, int colorIndex, int style) {
         if (text == null || text.isEmpty()) return null;
+        int color = colorAt(colorIndex);
+        int contrast = contrastFor(color);
+        paint.setTypeface(typeface);
         paint.setTextSize(textSizePx);
-        paint.setShadowLayer(textSizePx * 0.12f, 0f, textSizePx * 0.05f, 0xCC000000);
+        paint.clearShadowLayer();
+        paint.setStyle(Paint.Style.FILL);
         StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, maxWidthPx)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setLineSpacing(0f, 1.15f)
                 .build();
-        int pad = Math.round(textSizePx * 0.3f);
-        int w = maxWidthPx + pad * 2;
+        // 실제 글줄 폭에 맞춰 비트맵을 줄인다(박스가 글자에 딱 맞도록).
+        float left = maxWidthPx, right = 0;
+        for (int i = 0; i < layout.getLineCount(); i++) {
+            left = Math.min(left, layout.getLineLeft(i));
+            right = Math.max(right, layout.getLineRight(i));
+        }
+        if (right <= left) {
+            left = 0;
+            right = 1;
+        }
+        int pad = Math.round(textSizePx * (style == STYLE_BOX || style == STYLE_BAND ? 0.45f : 0.3f));
+        int contentW = (int) Math.ceil(right - left);
+        int w = contentW + pad * 2;
         int h = Math.max(1, layout.getHeight() + pad * 2);
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         bmp.eraseColor(Color.TRANSPARENT);
         Canvas canvas = new Canvas(bmp);
-        canvas.translate(pad, pad);
+
+        if (style == STYLE_BOX || style == STYLE_BAND) {
+            boxPaint.setColor(style == STYLE_BOX ? contrast : 0x99000000);
+            if (style == STYLE_BOX && contrast == 0xFF000000) boxPaint.setColor(0xE6000000);
+            float r = style == STYLE_BOX ? textSizePx * 0.25f : 0f;
+            canvas.drawRoundRect(new RectF(0, 0, w, h), r, r, boxPaint);
+        }
+        canvas.translate(pad - left, pad);
+        if (style == STYLE_OUTLINE) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(textSizePx * 0.14f);
+            paint.setColor(contrast);
+            layout.draw(canvas);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        if (style == STYLE_SHADOW) {
+            paint.setShadowLayer(textSizePx * 0.12f, 0f, textSizePx * 0.05f,
+                    contrast == 0xFF000000 ? 0xCC000000 : 0xCCFFFFFF);
+        }
+        paint.setColor(color);
         layout.draw(canvas);
+        paint.clearShadowLayer();
         return bmp;
     }
 }
