@@ -2,7 +2,9 @@ package com.max.dualframe;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import android.os.Build;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -35,6 +37,13 @@ final class CameraController {
         boolean realtimeTimestamps;
         boolean front;
         boolean continuousAf;
+        /** 줌: Android 11+ 이고 기기가 지원하면 CONTROL_ZOOM_RATIO(초광각 1 미만 포함), 아니면 크롭 영역. */
+        boolean zoomRatioApi;
+        float zoomMin = 1f;
+        float zoomMax = 1f;
+        Rect activeArray;
+        boolean eisAvailable;
+        boolean oisAvailable;
         Range<Integer> fpsRange;
     }
 
@@ -50,6 +59,10 @@ final class CameraController {
     private CameraDevice device;
     private CameraCaptureSession session;
     private volatile boolean closed;
+    private CaptureRequest.Builder builder;
+    private Config config;
+    private volatile float zoom = 1f;
+    private volatile boolean stabilization = true;
     private CountDownLatch closedLatch;
 
     CameraController(Context context, Listener listener) {
@@ -93,6 +106,28 @@ final class CameraController {
         Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
         cfg.front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
         // 전면 카메라는 고정 초점인 경우가 많아 지원할 때만 연속 AF를 켠다.
+        cfg.activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (Build.VERSION.SDK_INT >= 30) {
+            Range<Float> zr = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (zr != null) {
+                cfg.zoomRatioApi = true;
+                cfg.zoomMin = zr.getLower();
+                cfg.zoomMax = zr.getUpper();
+            }
+        }
+        if (!cfg.zoomRatioApi) {
+            Float maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+            cfg.zoomMax = maxDigital != null ? maxDigital : 1f;
+        }
+        cfg.zoomMax = Math.min(cfg.zoomMax, 10f); // 그 이상은 화질이 무너져 쓸모가 적다
+        int[] eis = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+        if (eis != null) {
+            for (int m : eis) if (m == CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) cfg.eisAvailable = true;
+        }
+        int[] ois = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+        if (ois != null) {
+            for (int m : ois) if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) cfg.oisAvailable = true;
+        }
         int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
         if (afModes != null) {
             for (int m : afModes) {
@@ -153,6 +188,9 @@ final class CameraController {
     void open(Config cfg, Surface target) throws CameraAccessException {
         // 이전 close()에서 켜진 플래그를 되돌린다. (이게 남아 있으면 재개 시 카메라가 열리자마자 닫혀 검은 화면이 됨)
         closed = false;
+        config = cfg;
+        builder = null;
+        zoom = Math.max(cfg.zoomMin, Math.min(cfg.zoomMax, zoom));
         closedLatch = new CountDownLatch(1);
         CountDownLatch latch = closedLatch;
         thread = new HandlerThread("camera");
@@ -209,7 +247,8 @@ final class CameraController {
                                 if (cfg.fpsRange != null) {
                                     b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, cfg.fpsRange);
                                 }
-                                s.setRepeatingRequest(b.build(), null, handler);
+                                builder = b;
+                                applyAndRepeat();
                             } catch (CameraAccessException | IllegalStateException e) {
                                 Log.e(TAG, "repeating request failed", e);
                                 listener.onCameraError("미리보기 시작 실패");
@@ -227,11 +266,72 @@ final class CameraController {
         }
     }
 
+    /** 카메라를 바꿀 때 1배로 되돌린다(다음 open에서 적용). */
+    void resetZoom() {
+        zoom = 1f;
+    }
+
+    float getZoom() {
+        return zoom;
+    }
+
+    /** 줌 배율 변경. 범위 밖이면 잘라낸다. 실제 적용 배율을 돌려준다. */
+    float setZoom(float ratio) {
+        Config cfg = config;
+        if (cfg == null) return zoom;
+        zoom = Math.max(cfg.zoomMin, Math.min(cfg.zoomMax, ratio));
+        postApply();
+        return zoom;
+    }
+
+    void setStabilization(boolean on) {
+        stabilization = on;
+        postApply();
+    }
+
+    private void postApply() {
+        Handler h = handler;
+        if (h != null) h.post(this::applyAndRepeat);
+    }
+
+    /** 카메라 스레드: 줌·손떨림 보정을 반영해 반복 요청을 다시 건다. */
+    private void applyAndRepeat() {
+        CaptureRequest.Builder b = builder;
+        CameraCaptureSession s = session;
+        Config cfg = config;
+        if (b == null || s == null || cfg == null || closed) return;
+        if (cfg.zoomRatioApi && Build.VERSION.SDK_INT >= 30) {
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
+        } else if (cfg.activeArray != null) {
+            Rect a = cfg.activeArray;
+            int w = Math.round(a.width() / zoom), h = Math.round(a.height() / zoom);
+            int l = a.left + (a.width() - w) / 2, t = a.top + (a.height() - h) / 2;
+            b.set(CaptureRequest.SCALER_CROP_REGION, new Rect(l, t, l + w, t + h));
+        }
+        if (cfg.eisAvailable) {
+            b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, stabilization
+                    ? CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    : CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+        }
+        if (cfg.oisAvailable) {
+            b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, stabilization
+                    ? CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    : CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+        }
+        try {
+            s.setRepeatingRequest(b.build(), null, handler);
+        } catch (CameraAccessException | IllegalStateException e) {
+            Log.e(TAG, "repeating request failed", e);
+            listener.onCameraError("미리보기 시작 실패");
+        }
+    }
+
     /** 카메라 스레드에서 닫고 끝날 때까지 기다린다. */
     void close() {
         closed = true;
         if (thread == null) return;
         handler.post(() -> {
+            builder = null;
             if (session != null) {
                 try {
                     session.close();

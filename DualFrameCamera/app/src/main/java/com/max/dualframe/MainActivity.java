@@ -2,6 +2,7 @@ package com.max.dualframe;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -11,16 +12,20 @@ import android.util.Log;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.OrientationEventListener;
-import android.view.View;
+import android.view.ScaleGestureDetector;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.ImageButton;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,31 +34,57 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         CameraController.Listener, DualRecorder.Listener {
     private static final String TAG = "MainActivity";
     private static final int REQ_PERMISSIONS = 1;
+    private static final int[] TIMER_STEPS = {0, 3, 10};
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private TextView status;
+    private final ExecutorService photoExecutor = Executors.newSingleThreadExecutor();
+    private SharedPreferences prefs;
+
+    private TextView status, filterName, countdownText;
     private ImageButton recordButton;
+    private TextView viewModeButton, filterButton, switchButton, photoButton;
+    private TextView gridChip, stabChip, timerChip, stampChip;
+    private LinearLayout zoomBar;
+    private View flash;
+
     private OrientationEventListener orientationListener;
     private CameraController camera;
+    private CameraController.Config cameraConfig;
     private Pipeline pipeline;
     private SurfaceHolder holder;
     private int surfaceW, surfaceH;
     private int rotation;
+
+    // 녹화 상태
     private boolean recording;
     private boolean saving;
     private long recordStartMs;
-    private TextView viewModeButton, filterButton, filterName, switchButton;
-    private boolean useFront;
-    private TextView photoButton;
-    private View flash;
-    private final ExecutorService photoExecutor = Executors.newSingleThreadExecutor();
-    private final Runnable photoTimeout = () -> photoButton.setEnabled(true);
-    private int previewMode = Pipeline.MODE_RESULT;
+
+    // 사용자 설정 (앱을 다시 열어도 유지)
+    private int previewMode;
     private int filterIndex;
+    private boolean useFront;
+    private boolean grid;
+    private boolean stabilization;
+    private int timerSeconds;
+    private int stampMode;
+
+    // 줌
+    private final List<Float> zoomPresets = new ArrayList<>();
+    private long lastScaleMs;
+
+    // 타이머
+    private Runnable pendingShot;
+    private int countdownLeft;
+
+    // 검은 화면 감시
     private boolean resumed;
     private long lastFrameCount = -1;
     private int stalledSeconds;
     private int restarts;
+
+    private final Runnable photoTimeout = () -> photoButton.setEnabled(true);
+    private final Runnable hideOverlay = () -> filterName.setVisibility(View.GONE);
 
     /** 카메라 프레임이 3초 이상 안 들어오면 카메라를 다시 연다(검은 화면 자동 복구). */
     private final Runnable watchdog = new Runnable() {
@@ -80,8 +111,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         }
     };
 
-    private final Runnable hideFilterName = () -> filterName.setVisibility(View.GONE);
-
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
@@ -92,35 +121,67 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         }
     };
 
+    private final Runnable countdownTick = new Runnable() {
+        @Override
+        public void run() {
+            if (pendingShot == null) return;
+            if (countdownLeft <= 0) {
+                Runnable shot = pendingShot;
+                cancelCountdown();
+                shot.run();
+                return;
+            }
+            countdownText.setText(String.valueOf(countdownLeft));
+            countdownText.setVisibility(View.VISIBLE);
+            countdownLeft--;
+            main.postDelayed(this, 1000);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        previewMode = prefs.getInt("previewMode", Pipeline.MODE_RESULT);
+        filterIndex = Math.min(prefs.getInt("filter", 0), Filters.ALL.length - 1);
+        useFront = prefs.getBoolean("front", false);
+        grid = prefs.getBoolean("grid", true);
+        stabilization = prefs.getBoolean("stab", true);
+        timerSeconds = prefs.getInt("timer", 0);
+        stampMode = prefs.getInt("stamp", Pipeline.STAMP_AUTO);
+
+        camera = new CameraController(this, this);
+
         status = findViewById(R.id.status);
+        filterName = findViewById(R.id.filter_name);
+        countdownText = findViewById(R.id.countdown);
+        flash = findViewById(R.id.flash);
+        zoomBar = findViewById(R.id.zoom_bar);
+
         recordButton = findViewById(R.id.record);
-        recordButton.setOnClickListener(v -> toggleRecording());
-        SurfaceView preview = findViewById(R.id.preview);
-        preview.getHolder().addCallback(this);
+        recordButton.setOnClickListener(v -> onRecordPressed());
+        photoButton = findViewById(R.id.photo);
+        photoButton.setOnClickListener(v -> onPhotoPressed());
 
         viewModeButton = findViewById(R.id.view_mode);
-        filterButton = findViewById(R.id.filter);
-        filterName = findViewById(R.id.filter_name);
         viewModeButton.setOnClickListener(v -> {
             previewMode = previewMode == Pipeline.MODE_RESULT ? Pipeline.MODE_SOURCE : Pipeline.MODE_RESULT;
             if (pipeline != null) pipeline.setPreviewMode(previewMode);
+            saveSettings();
             updateButtons();
         });
+        filterButton = findViewById(R.id.filter);
         filterButton.setOnClickListener(v -> changeFilter(1));
-        photoButton = findViewById(R.id.photo);
-        flash = findViewById(R.id.flash);
-        photoButton.setOnClickListener(v -> takePhoto());
         switchButton = findViewById(R.id.switch_camera);
         switchButton.setOnClickListener(v -> {
-            if (recording || saving) return;
+            if (recording || saving || pendingShot != null) return;
             useFront = !useFront;
+            camera.resetZoom();
             restarts = 0;
+            saveSettings();
             restartCamera();
             updateButtons();
         });
@@ -129,25 +190,45 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         } catch (Exception e) {
             switchButton.setVisibility(View.GONE);
         }
-        GestureDetector swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override
-            public boolean onDown(MotionEvent e) {
-                return true;
-            }
 
-            @Override
-            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-                // 폰을 가로로 들면 화면 기준으로는 위아래 스와이프가 되므로 더 큰 축을 쓴다.
-                float v = Math.abs(vx) >= Math.abs(vy) ? vx : -vy;
-                if (Math.abs(v) < 600) return false;
-                changeFilter(v < 0 ? 1 : -1);
-                return true;
-            }
+        gridChip = findViewById(R.id.opt_grid);
+        gridChip.setOnClickListener(v -> {
+            grid = !grid;
+            if (pipeline != null) pipeline.setGrid(grid);
+            saveSettings();
+            updateButtons();
         });
-        preview.setOnTouchListener((v, e) -> swipe.onTouchEvent(e));
+        stabChip = findViewById(R.id.opt_stab);
+        stabChip.setOnClickListener(v -> {
+            stabilization = !stabilization;
+            camera.setStabilization(stabilization);
+            saveSettings();
+            updateButtons();
+            showOverlay(stabilization ? "손떨림 보정 켬" : "손떨림 보정 끔");
+        });
+        timerChip = findViewById(R.id.opt_timer);
+        timerChip.setOnClickListener(v -> {
+            int i = 0;
+            while (i < TIMER_STEPS.length && TIMER_STEPS[i] != timerSeconds) i++;
+            timerSeconds = TIMER_STEPS[(i + 1) % TIMER_STEPS.length];
+            saveSettings();
+            updateButtons();
+        });
+        stampChip = findViewById(R.id.opt_stamp);
+        stampChip.setOnClickListener(v -> {
+            stampMode = (stampMode + 1) % 3;
+            if (pipeline != null) pipeline.setStampMode(stampMode);
+            saveSettings();
+            updateButtons();
+            showOverlay(stampMode == Pipeline.STAMP_AUTO ? "날짜 스탬프: 캠코더 필터에서만"
+                    : stampMode == Pipeline.STAMP_ON ? "날짜 스탬프: 항상" : "날짜 스탬프: 끔");
+        });
+
+        SurfaceView preview = findViewById(R.id.preview);
+        preview.getHolder().addCallback(this);
+        setupGestures(preview);
         updateButtons();
 
-        camera = new CameraController(this, this);
         orientationListener = new OrientationEventListener(this) {
             @Override
             public void onOrientationChanged(int orientation) {
@@ -160,6 +241,42 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
                 }
             }
         };
+    }
+
+    /** 한 손가락 좌우 스와이프 = 필터, 두 손가락 벌리기/오므리기 = 줌. */
+    private void setupGestures(SurfaceView preview) {
+        ScaleGestureDetector pinch = new ScaleGestureDetector(this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScale(ScaleGestureDetector d) {
+                        float z = camera.setZoom(camera.getZoom() * d.getScaleFactor());
+                        lastScaleMs = SystemClock.uptimeMillis();
+                        showOverlay(formatZoom(z));
+                        updateZoomBar();
+                        return true;
+                    }
+                });
+        GestureDetector swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent e) {
+                return true;
+            }
+
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (pinch.isInProgress() || SystemClock.uptimeMillis() - lastScaleMs < 400) return false;
+                // 폰을 가로로 들면 화면 기준으로는 위아래 스와이프가 되므로 더 큰 축을 쓴다.
+                float v = Math.abs(vx) >= Math.abs(vy) ? vx : -vy;
+                if (Math.abs(v) < 600) return false;
+                changeFilter(v < 0 ? 1 : -1);
+                return true;
+            }
+        });
+        preview.setOnTouchListener((v, e) -> {
+            pinch.onTouchEvent(e);
+            if (e.getPointerCount() == 1) swipe.onTouchEvent(e);
+            return true;
+        });
     }
 
     @Override
@@ -182,6 +299,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
     protected void onPause() {
         resumed = false;
         main.removeCallbacks(watchdog);
+        cancelCountdown();
         if (recording) stopRecording();
         orientationListener.disable();
         camera.close();
@@ -190,6 +308,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             pipeline = null;
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        photoExecutor.shutdown();
+        super.onDestroy();
     }
 
     @Override
@@ -208,18 +332,128 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             pipeline.setDeviceRotation(rotation);
             pipeline.setPreviewMode(previewMode);
             pipeline.setFilter(Filters.ALL[filterIndex]);
+            pipeline.setGrid(grid);
+            pipeline.setStampMode(stampMode);
             lastFrameCount = -1;
             stalledSeconds = 0;
             CameraController.Config cfg = camera.chooseConfig(useFront);
+            cameraConfig = cfg;
             pipeline.configureSource(cfg.size.getWidth(), cfg.size.getHeight(),
                     cfg.sensorOrientation, cfg.realtimeTimestamps);
             if (holder != null) pipeline.setPreviewSurface(holder.getSurface(), surfaceW, surfaceH);
+            camera.setStabilization(stabilization);
             camera.open(cfg, pipeline.getCameraSurface());
+            stabChip.setVisibility(cfg.eisAvailable || cfg.oisAvailable ? View.VISIBLE : View.GONE);
+            buildZoomBar(cfg);
             updateIdleStatus();
         } catch (Exception e) {
             Log.e(TAG, "camera start failed", e);
             status.setText("카메라 시작 실패: " + e.getMessage());
         }
+    }
+
+    private void restartCamera() {
+        camera.close();
+        if (pipeline != null) {
+            pipeline.release();
+            pipeline = null;
+        }
+        startCamera();
+    }
+
+    // ---------- 줌 ----------
+
+    /** 초광각(1 미만, 지원 시) · 1× · 2× · 5× 바로가기. */
+    private void buildZoomBar(CameraController.Config cfg) {
+        zoomPresets.clear();
+        if (cfg.zoomMin < 0.95f) zoomPresets.add(Math.round(cfg.zoomMin * 10f) / 10f);
+        zoomPresets.add(1f);
+        if (cfg.zoomMax >= 2f) zoomPresets.add(2f);
+        if (cfg.zoomMax >= 5f) zoomPresets.add(5f);
+        zoomBar.removeAllViews();
+        if (zoomPresets.size() < 2) return;
+        for (float z : zoomPresets) {
+            TextView chip = new TextView(this, null, 0, R.style.Chip);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
+            lp.setMarginStart(dp(4));
+            lp.setMarginEnd(dp(4));
+            chip.setLayoutParams(lp);
+            chip.setText(formatZoom(z));
+            chip.setOnClickListener(v -> {
+                float applied = camera.setZoom(z);
+                showOverlay(formatZoom(applied));
+                updateZoomBar();
+            });
+            zoomBar.addView(chip);
+        }
+        updateZoomBar();
+    }
+
+    private void updateZoomBar() {
+        float z = camera.getZoom();
+        int nearest = -1;
+        float best = Float.MAX_VALUE;
+        for (int i = 0; i < zoomPresets.size(); i++) {
+            float d = Math.abs(zoomPresets.get(i) - z);
+            if (d < best) {
+                best = d;
+                nearest = i;
+            }
+        }
+        for (int i = 0; i < zoomBar.getChildCount(); i++) {
+            TextView chip = (TextView) zoomBar.getChildAt(i);
+            boolean exact = i == nearest && best < 0.05f;
+            chip.setSelected(exact);
+            chip.setText(i == nearest && !exact ? formatZoom(z) : formatZoom(zoomPresets.get(i)));
+        }
+    }
+
+    private static String formatZoom(float z) {
+        if (Math.abs(z - Math.round(z)) < 0.05f) return Math.round(z) + "×";
+        return String.format(Locale.US, "%.1f×", z);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    // ---------- 촬영 (타이머 포함) ----------
+
+    private void onPhotoPressed() {
+        if (pendingShot != null) {
+            cancelCountdown();
+            return;
+        }
+        runWithTimer(this::takePhoto);
+    }
+
+    private void onRecordPressed() {
+        if (pendingShot != null) {
+            cancelCountdown();
+            return;
+        }
+        if (recording) {
+            stopRecording(); // 정지는 즉시
+        } else {
+            runWithTimer(this::startRecording);
+        }
+    }
+
+    private void runWithTimer(Runnable shot) {
+        if (timerSeconds <= 0) {
+            shot.run();
+            return;
+        }
+        pendingShot = shot;
+        countdownLeft = timerSeconds;
+        main.post(countdownTick);
+    }
+
+    private void cancelCountdown() {
+        pendingShot = null;
+        main.removeCallbacks(countdownTick);
+        countdownText.setVisibility(View.GONE);
     }
 
     private void takePhoto() {
@@ -253,52 +487,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         }));
     }
 
-    private void restartCamera() {
-        camera.close();
-        if (pipeline != null) {
-            pipeline.release();
-            pipeline = null;
-        }
-        startCamera();
-    }
-
-    private void changeFilter(int step) {
-        int n = Filters.ALL.length;
-        filterIndex = ((filterIndex + step) % n + n) % n;
-        Filters.Filter f = Filters.ALL[filterIndex];
-        if (pipeline != null) pipeline.setFilter(f);
-        filterName.setText(f.name);
-        filterName.setVisibility(View.VISIBLE);
-        main.removeCallbacks(hideFilterName);
-        main.postDelayed(hideFilterName, 1000);
-        updateButtons();
-    }
-
-    private void updateButtons() {
-        viewModeButton.setText(previewMode == Pipeline.MODE_RESULT ? "결과 보기" : "원본 보기");
-        filterButton.setText(Filters.ALL[filterIndex].name);
-        switchButton.setText(useFront ? "후면으로" : "전면으로");
-    }
-
-    private void updateIdleStatus() {
-        if (pipeline == null) return;
-        int[] src = pipeline.sourceSize();
-        int[] l = FrameGeometry.cropPixels(src[0], src[1], rotation, FrameGeometry.ASPECT_LANDSCAPE);
-        int[] p = FrameGeometry.cropPixels(src[0], src[1], rotation, FrameGeometry.ASPECT_PORTRAIT);
-        status.setText(String.format(Locale.US, "원본 %d×%d  ·  16:9 %d×%d  ·  9:16 %d×%d",
-                src[0], src[1], l[0], l[1], p[0], p[1]));
-    }
-
-    private void toggleRecording() {
-        if (recording) {
-            stopRecording();
-        } else {
-            startRecording();
-        }
-    }
-
     private void startRecording() {
-        if (pipeline == null || saving) return;
+        if (pipeline == null || saving || recording) return;
         boolean audio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         try {
             DualRecorder recorder = DualRecorder.create(this, audio, this);
@@ -341,6 +531,60 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             Toast.makeText(this, "저장된 파일 " + saved + "개", Toast.LENGTH_LONG).show();
         }
         updateIdleStatus();
+    }
+
+    // ---------- 필터·화면 ----------
+
+    private void changeFilter(int step) {
+        int n = Filters.ALL.length;
+        filterIndex = ((filterIndex + step) % n + n) % n;
+        Filters.Filter f = Filters.ALL[filterIndex];
+        if (pipeline != null) pipeline.setFilter(f);
+        showOverlay(f.name);
+        saveSettings();
+        updateButtons();
+    }
+
+    private void showOverlay(String text) {
+        filterName.setText(text);
+        filterName.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideOverlay);
+        main.postDelayed(hideOverlay, 1000);
+    }
+
+    private void updateButtons() {
+        viewModeButton.setText(previewMode == Pipeline.MODE_RESULT ? "결과 보기" : "원본 보기");
+        filterButton.setText(Filters.ALL[filterIndex].name);
+        switchButton.setText(useFront ? "후면으로" : "전면으로");
+        gridChip.setSelected(grid);
+        stabChip.setSelected(stabilization);
+        stabChip.setText(stabilization ? "보정 켬" : "보정 끔");
+        timerChip.setSelected(timerSeconds > 0);
+        timerChip.setText(timerSeconds > 0 ? "타이머 " + timerSeconds + "초" : "타이머 끔");
+        stampChip.setSelected(stampMode != Pipeline.STAMP_OFF);
+        stampChip.setText(stampMode == Pipeline.STAMP_AUTO ? "날짜 자동"
+                : stampMode == Pipeline.STAMP_ON ? "날짜 켬" : "날짜 끔");
+    }
+
+    private void saveSettings() {
+        prefs.edit()
+                .putInt("previewMode", previewMode)
+                .putInt("filter", filterIndex)
+                .putBoolean("front", useFront)
+                .putBoolean("grid", grid)
+                .putBoolean("stab", stabilization)
+                .putInt("timer", timerSeconds)
+                .putInt("stamp", stampMode)
+                .apply();
+    }
+
+    private void updateIdleStatus() {
+        if (pipeline == null) return;
+        int[] src = pipeline.sourceSize();
+        int[] l = FrameGeometry.cropPixels(src[0], src[1], rotation, FrameGeometry.ASPECT_LANDSCAPE);
+        int[] p = FrameGeometry.cropPixels(src[0], src[1], rotation, FrameGeometry.ASPECT_PORTRAIT);
+        status.setText(String.format(Locale.US, "원본 %d×%d  ·  16:9 %d×%d  ·  9:16 %d×%d",
+                src[0], src[1], l[0], l[1], p[0], p[1]));
     }
 
     @Override

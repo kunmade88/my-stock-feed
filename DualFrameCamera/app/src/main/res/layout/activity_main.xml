@@ -16,35 +16,52 @@
         android:background="#FFFFFF"
         android:visibility="gone" />
 
-    <TextView
-        android:id="@+id/status"
+    <!-- 위: 상태 + 설정 칩 -->
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="32dp"
-        android:background="#88000000"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="6dp"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp" />
+        android:layout_marginTop="28dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/legend"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="128dp"
-        android:background="#88000000"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
-        android:text="노랑 16:9 · 하늘 9:16 · 좌우로 밀어 필터 변경"
-        android:textColor="#FFFFFF"
-        android:textSize="12sp" />
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="#88000000"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
 
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <TextView android:id="@+id/opt_grid" style="@style/Chip" android:text="격자" />
+            <TextView android:id="@+id/opt_stab" style="@style/Chip" android:text="손떨림 보정" />
+            <TextView android:id="@+id/opt_timer" style="@style/Chip" android:text="타이머" />
+            <TextView android:id="@+id/opt_stamp" style="@style/Chip" android:text="날짜" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/legend"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="좌우로 밀어 필터 · 두 손가락으로 확대/축소"
+            android:textColor="#CCFFFFFF"
+            android:textSize="11sp"
+            android:shadowColor="#000000"
+            android:shadowRadius="3" />
+    </LinearLayout>
+
+    <!-- 가운데: 필터 이름 / 줌 배율 / 타이머 카운트다운 -->
     <TextView
         android:id="@+id/filter_name"
         android:layout_width="wrap_content"
@@ -60,28 +77,56 @@
         android:visibility="gone" />
 
     <TextView
-        android:id="@+id/view_mode"
-        android:layout_width="96dp"
-        android:layout_height="48dp"
-        android:layout_gravity="bottom|start"
-        android:layout_marginStart="28dp"
-        android:layout_marginBottom="50dp"
-        android:background="#66000000"
-        android:gravity="center"
+        android:id="@+id/countdown"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
         android:textColor="#FFFFFF"
-        android:textSize="14sp" />
+        android:textSize="120sp"
+        android:textStyle="bold"
+        android:shadowColor="#000000"
+        android:shadowRadius="12"
+        android:visibility="gone" />
+
+    <!-- 아래: 줌 칩 -->
+    <LinearLayout
+        android:id="@+id/zoom_bar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="124dp"
+        android:orientation="horizontal" />
+
+    <!-- 아래: 버튼들 -->
+    <TextView
+        android:id="@+id/photo"
+        style="@style/SideButton"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="24dp"
+        android:layout_marginBottom="104dp"
+        android:text="사진 촬영" />
+
+    <TextView
+        android:id="@+id/view_mode"
+        style="@style/SideButton"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="24dp"
+        android:layout_marginBottom="48dp" />
+
+    <TextView
+        android:id="@+id/switch_camera"
+        style="@style/SideButton"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="24dp"
+        android:layout_marginBottom="104dp" />
 
     <TextView
         android:id="@+id/filter"
-        android:layout_width="96dp"
-        android:layout_height="48dp"
+        style="@style/SideButton"
         android:layout_gravity="bottom|end"
-        android:layout_marginEnd="28dp"
-        android:layout_marginBottom="50dp"
-        android:background="#66000000"
-        android:gravity="center"
-        android:textColor="#FFD54F"
-        android:textSize="14sp" />
+        android:layout_marginEnd="24dp"
+        android:layout_marginBottom="48dp"
+        android:textColor="#FFD54F" />
 
     <ImageButton
         android:id="@+id/record"
@@ -91,29 +136,4 @@
         android:layout_marginBottom="36dp"
         android:background="@drawable/record_button"
         android:contentDescription="녹화" />
-
-    <TextView
-        android:id="@+id/switch_camera"
-        android:layout_width="96dp"
-        android:layout_height="40dp"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="28dp"
-        android:layout_marginBottom="110dp"
-        android:background="#66000000"
-        android:gravity="center"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp" />
-
-    <TextView
-        android:id="@+id/photo"
-        android:layout_width="96dp"
-        android:layout_height="40dp"
-        android:layout_gravity="bottom|start"
-        android:layout_marginStart="28dp"
-        android:layout_marginBottom="110dp"
-        android:background="#66000000"
-        android:gravity="center"
-        android:text="사진 촬영"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp" />
 </FrameLayout>

@@ -35,12 +35,18 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "attribute vec4 aPos;\n" +
             "attribute vec4 aTex;\n" +
             "attribute vec2 aFrame;\n" +
+            "uniform vec2 uDirX;\n" +   // 결과 프레임의 가로/세로 한 칸이 source 텍스처에서 향하는 벡터
+            "uniform vec2 uDirY;\n" +
             "varying vec2 vTex;\n" +
             "varying vec2 vFrame;\n" +
+            "varying vec2 vDx;\n" +
+            "varying vec2 vDy;\n" +
             "void main() {\n" +
             "  gl_Position = aPos;\n" +
             "  vTex = (uTexMatrix * aTex).xy;\n" +
             "  vFrame = aFrame;\n" +
+            "  vDx = (uTexMatrix * vec4(uDirX, 0.0, 0.0)).xy;\n" +
+            "  vDy = (uTexMatrix * vec4(uDirY, 0.0, 0.0)).xy;\n" +
             "}\n";
     /** 필터 셰이더. vFrame은 결과 영상 안의 위치(0..1)로 비네팅·그레인에 쓴다. */
     private static final String FRAGMENT_OES =
@@ -52,7 +58,10 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "#endif\n" +
             "varying vec2 vTex;\n" +
             "varying vec2 vFrame;\n" +
+            "varying vec2 vDx;\n" +
+            "varying vec2 vDy;\n" +
             "uniform samplerExternalOES sTex;\n" +
+            "uniform vec4 uFx;\n" +      // 색 번짐, 주사선, 부드러움, 줄 흔들림
             "uniform vec4 uTone;\n" +    // 노출, 대비, 채도, 페이드
             "uniform vec4 uColor;\n" +   // 색온도, 틴트, 비네팅, 그레인
             "uniform vec3 uShadow;\n" +
@@ -60,7 +69,25 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uSeed;\n" +
             "const vec3 LUMA = vec3(0.299, 0.587, 0.114);\n" +
             "void main() {\n" +
-            "  vec3 c = texture2D(sTex, vTex).rgb * uTone.x;\n" +
+            "  vec2 tc = vTex;\n" +
+            "  if (uFx.w > 0.0) {\n" +  // VHS식 가로 줄 흔들림
+            "    float j = fract(sin(floor(vFrame.y * 90.0) * 91.7 + uSeed * 13.0) * 43758.5453);\n" +
+            "    tc += vDx * (j - 0.5) * uFx.w;\n" +
+            "  }\n" +
+            "  vec3 c;\n" +
+            "  if (uFx.z > 0.0) {\n" +  // 캠코더식 부드러움(5탭 블러)
+            "    vec2 ox = vDx * (uFx.z / 1080.0);\n" +
+            "    vec2 oy = vDy * (uFx.z / 1080.0);\n" +
+            "    c = (texture2D(sTex, tc).rgb * 2.0 + texture2D(sTex, tc + ox).rgb + texture2D(sTex, tc - ox).rgb\n" +
+            "       + texture2D(sTex, tc + oy).rgb + texture2D(sTex, tc - oy).rgb) / 6.0;\n" +
+            "  } else {\n" +
+            "    c = texture2D(sTex, tc).rgb;\n" +
+            "  }\n" +
+            "  if (uFx.x > 0.0) {\n" +  // 색 번짐(빨강·파랑 좌우 어긋남)
+            "    c.r = mix(c.r, texture2D(sTex, tc + vDx * uFx.x).r, 0.7);\n" +
+            "    c.b = mix(c.b, texture2D(sTex, tc - vDx * uFx.x).b, 0.7);\n" +
+            "  }\n" +
+            "  c *= uTone.x;\n" +
             "  c += vec3(uColor.x * 0.10, uColor.y * 0.05, -uColor.x * 0.10);\n" +
             "  float l = dot(c, LUMA);\n" +
             "  c = mix(vec3(l), c, uTone.z);\n" +
@@ -72,6 +99,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "  c *= mix(1.0, smoothstep(0.85, 0.30, d), uColor.z);\n" +
             "  float n = fract(sin(dot(vFrame + uSeed, vec2(12.9898, 78.233))) * 43758.5453);\n" +
             "  c += (n - 0.5) * uColor.w;\n" +
+            "  c *= 1.0 - uFx.y * (0.5 + 0.5 * sin(vFrame.y * 3.14159 * 360.0));\n" +
             "  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
             "}\n";
     private static final String VERTEX_COLOR =
@@ -86,7 +114,30 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "  gl_FragColor = uColor;\n" +
             "}\n";
 
+    private static final String VERTEX_TEX =
+            "attribute vec4 aPos;\n" +
+            "attribute vec2 aTex;\n" +
+            "varying vec2 vTex;\n" +
+            "void main() {\n" +
+            "  gl_Position = aPos;\n" +
+            "  vTex = aTex;\n" +
+            "}\n";
+    private static final String FRAGMENT_TEX =
+            "precision mediump float;\n" +
+            "varying vec2 vTex;\n" +
+            "uniform sampler2D sTex;\n" +
+            "void main() {\n" +
+            "  gl_FragColor = texture2D(sTex, vTex);\n" +
+            "}\n";
+
     private static final float[] QUAD = {-1, -1, 1, -1, -1, 1, 1, 1};
+    /** 비트맵은 첫 줄이 t=0으로 올라가므로 BL=(0,1). */
+    private static final float[] STAMP_TEX = {0, 1, 1, 1, 0, 0, 1, 0};
+    private static final float[] GRID_COLOR = {1f, 1f, 1f, 0.45f};
+
+    static final int STAMP_OFF = 0;
+    static final int STAMP_AUTO = 1; // 캠코더 계열 필터일 때만
+    static final int STAMP_ON = 2;
     private static final float[] FULL_TEX = {0, 0, 1, 0, 0, 1, 1, 1};
     private static final float[] YELLOW = {1f, 0.84f, 0.31f, 1f};
     private static final float[] CYAN = {0.30f, 0.82f, 0.88f, 1f};
@@ -109,7 +160,15 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     private SurfaceTexture surfaceTexture;
     private Surface cameraSurface;
     private int oesProgram, oesPos, oesTex, oesFrame, oesMatrix;
-    private int uTone, uColor, uShadow, uHighlight, uSeed;
+    private int uTone, uColor, uShadow, uHighlight, uSeed, uFx, uDirX, uDirY;
+    private int texProgram, texPos, texTex;
+    private int stampTexture;
+    private boolean stampReady;
+    private long stampCheckedAtMs;
+    private final DateStamp dateStamp = new DateStamp();
+    private final FloatBuffer stampPosBuf = GlUtil.floatBuffer(8);
+    private final FloatBuffer stampTexBuf = GlUtil.floatBuffer(8);
+    private final FloatBuffer gridBuf = GlUtil.floatBuffer(16);
     private Surface previewTarget;
     private long previewRetryAtMs;
     private int colorProgram, colorPos, colorColor;
@@ -127,6 +186,8 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     private volatile int previewMode = MODE_RESULT;
     private volatile Filters.Filter filter = Filters.ALL[0];
     private volatile long frameCount;
+    private volatile boolean grid;
+    private volatile int stampMode = STAMP_AUTO;
 
     Pipeline() {
         thread = new HandlerThread("gl");
@@ -150,6 +211,22 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         uShadow = GLES20.glGetUniformLocation(oesProgram, "uShadow");
         uHighlight = GLES20.glGetUniformLocation(oesProgram, "uHighlight");
         uSeed = GLES20.glGetUniformLocation(oesProgram, "uSeed");
+        uFx = GLES20.glGetUniformLocation(oesProgram, "uFx");
+        uDirX = GLES20.glGetUniformLocation(oesProgram, "uDirX");
+        uDirY = GLES20.glGetUniformLocation(oesProgram, "uDirY");
+        texProgram = GlUtil.createProgram(VERTEX_TEX, FRAGMENT_TEX);
+        texPos = GLES20.glGetAttribLocation(texProgram, "aPos");
+        texTex = GLES20.glGetAttribLocation(texProgram, "aTex");
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        stampTexture = t[0];
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, stampTexture);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        stampTexBuf.put(STAMP_TEX).position(0);
         colorProgram = GlUtil.createProgram(VERTEX_COLOR, FRAGMENT_COLOR);
         colorPos = GLES20.glGetAttribLocation(colorProgram, "aPos");
         colorColor = GLES20.glGetUniformLocation(colorProgram, "uColor");
@@ -229,6 +306,14 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
 
     void setFilter(Filters.Filter f) {
         filter = f;
+    }
+
+    void setGrid(boolean on) {
+        grid = on;
+    }
+
+    void setStampMode(int mode) {
+        stampMode = mode;
     }
 
     /** 다음 카메라 프레임을 16:9·9:16으로 잘라 필터를 입힌 픽셀로 돌려준다. */
@@ -319,12 +404,15 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         frameCount++;
         long ts = surfaceTexture.getTimestamp();
         Filters.Filter f = filter;
+        boolean stamp = stampMode == STAMP_ON || (stampMode == STAMP_AUTO && f.camcorder);
+        if (stamp) updateStampTexture();
+        stamp = stamp && stampReady;
 
         ensurePreview();
         if (previewSurface != null) {
             try {
                 egl.makeCurrent(previewSurface);
-                drawPreview(f);
+                drawPreview(f, stamp);
                 if (!egl.swapBuffers(previewSurface)) throw new RuntimeException("swap failed");
             } catch (RuntimeException e) {
                 Log.w(TAG, "preview draw failed, recreating", e);
@@ -337,7 +425,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             PhotoCallback cb = pendingPhoto;
             pendingPhoto = null;
             try {
-                capturePhoto(f, cb);
+                capturePhoto(f, stamp, cb);
             } catch (RuntimeException e) {
                 Log.e(TAG, "photo capture failed", e);
                 cb.onPhotoCaptured(null, null);
@@ -358,6 +446,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
                 egl.makeCurrent(enc.eglSurface);
                 GLES20.glViewport(0, 0, enc.width, enc.height);
                 drawOes(quadBuf, recordTexCoords[i], f);
+                if (stamp) drawStamp(QUAD, enc.width, enc.height);
                 egl.setPresentationTime(enc.eglSurface, ptsNs);
                 egl.swapBuffers(enc.eglSurface);
                 enc.drain(false);
@@ -369,7 +458,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     }
 
     /** 오프스크린 FBO에 크롭·필터를 그려 픽셀을 읽는다. */
-    private void capturePhoto(Filters.Filter f, PhotoCallback cb) {
+    private void capturePhoto(Filters.Filter f, boolean stamp, PhotoCallback cb) {
         egl.makeCurrent(pbuffer);
         int rot = recorder != null ? recordRotation : deviceRotation;
         float[] aspects = {FrameGeometry.ASPECT_LANDSCAPE, FrameGeometry.ASPECT_PORTRAIT};
@@ -395,6 +484,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
                 }
                 GLES20.glViewport(0, 0, w, h);
                 drawOes(quadBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f);
+                if (stamp) drawStamp(QUAD, w, h);
                 ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
                 GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf);
                 pixels[i] = buf;
@@ -407,21 +497,24 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         cb.onPhotoCaptured(pixels, PHOTO_SIZES);
     }
 
-    private void drawPreview(Filters.Filter f) {
+    private void drawPreview(Filters.Filter f, boolean stamp) {
         GLES20.glViewport(0, 0, previewW, previewH);
         GLES20.glClearColor(0f, 0f, 0f, 1f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
         int rot = recorder != null ? recordRotation : deviceRotation;
 
         if (previewMode == MODE_RESULT) {
-            // 상태 글자(위 10%)와 버튼(아래 22%)을 피해 두 결과를 같은 배율로 배치
-            float[][] panels = FrameGeometry.splitLayout(previewW, previewH, rot, 0.10f, 0.22f);
+            // 상태 글자·설정 줄(위 16%)과 버튼·줌(아래 24%)을 피해 두 결과를 같은 배율로 배치
+            float[][] panels = FrameGeometry.splitLayout(previewW, previewH, rot, 0.16f, 0.24f);
             float[] aspects = {FrameGeometry.ASPECT_LANDSCAPE, FrameGeometry.ASPECT_PORTRAIT};
             float[][] colors = {YELLOW, CYAN};
             for (int i = 0; i < 2; i++) {
                 posBuf.position(0);
                 posBuf.put(panels[i]).position(0);
                 drawOes(posBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f);
+                int fw = i == 0 ? 1920 : 1080, fh = i == 0 ? 1080 : 1920;
+                if (stamp) drawStamp(panels[i], fw, fh);
+                if (grid) drawGrid(panels[i]);
                 drawLoop(FrameGeometry.stripToLoop(panels[i]), colors[i], 3f);
             }
             return;
@@ -453,6 +546,10 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glUniform3fv(uShadow, 1, f.shadow, 0);
         GLES20.glUniform3fv(uHighlight, 1, f.highlight, 0);
         GLES20.glUniform1f(uSeed, (frameCount % 97) * 0.013f);
+        GLES20.glUniform4f(uFx, f.chroma, f.scanlines, f.soften, f.jitter);
+        // 결과 프레임의 가로(BL→BR)·세로(BL→TL) 방향. 회전·크롭을 반영해 효과 방향을 맞춘다.
+        GLES20.glUniform2f(uDirX, texCoords[2] - texCoords[0], texCoords[3] - texCoords[1]);
+        GLES20.glUniform2f(uDirY, texCoords[4] - texCoords[0], texCoords[5] - texCoords[1]);
         texBuf.position(0);
         texBuf.put(texCoords).position(0);
         positions.position(0);
@@ -466,6 +563,84 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glDisableVertexAttribArray(oesPos);
         GLES20.glDisableVertexAttribArray(oesTex);
         GLES20.glDisableVertexAttribArray(oesFrame);
+    }
+
+    private void updateStampTexture() {
+        long now = SystemClock.uptimeMillis();
+        if (stampReady && now - stampCheckedAtMs < 1000) return;
+        stampCheckedAtMs = now;
+        android.graphics.Bitmap bmp = dateStamp.renderIfChanged();
+        if (bmp == null) return;
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, stampTexture);
+        android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        bmp.recycle();
+        stampReady = true;
+    }
+
+    /** 결과 프레임(모서리 BL, BR, TL, TR의 NDC) 안 (u, v) 지점의 NDC. */
+    private static void framePoint(float[] corners, float u, float v, float[] out, int off) {
+        out[off] = corners[0] + u * (corners[2] - corners[0]) + v * (corners[4] - corners[0]);
+        out[off + 1] = corners[1] + u * (corners[3] - corners[1]) + v * (corners[5] - corners[1]);
+    }
+
+    /** 결과 프레임 오른쪽 아래에 날짜 스탬프를 겹친다. fw×fh는 결과 프레임 픽셀 크기. */
+    private void drawStamp(float[] corners, int fw, int fh) {
+        float min = Math.min(fw, fh);
+        float sh = 0.085f * min;
+        float sw = sh * DateStamp.WIDTH / DateStamp.HEIGHT;
+        float m = 0.045f * min;
+        float u0 = (fw - m - sw) / fw, u1 = (fw - m) / fw;
+        float v0 = m / fh, v1 = (m + sh) / fh;
+        float[] pos = new float[8];
+        framePoint(corners, u0, v0, pos, 0);
+        framePoint(corners, u1, v0, pos, 2);
+        framePoint(corners, u0, v1, pos, 4);
+        framePoint(corners, u1, v1, pos, 6);
+        stampPosBuf.position(0);
+        stampPosBuf.put(pos).position(0);
+
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA); // 비트맵은 premultiplied
+        GLES20.glUseProgram(texProgram);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, stampTexture);
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(texProgram, "sTex"), 1);
+        GLES20.glEnableVertexAttribArray(texPos);
+        GLES20.glVertexAttribPointer(texPos, 2, GLES20.GL_FLOAT, false, 0, stampPosBuf);
+        GLES20.glEnableVertexAttribArray(texTex);
+        GLES20.glVertexAttribPointer(texTex, 2, GLES20.GL_FLOAT, false, 0, stampTexBuf);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(texPos);
+        GLES20.glDisableVertexAttribArray(texTex);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    /** 3분할 격자(미리보기 전용, 녹화에는 들어가지 않음). */
+    private void drawGrid(float[] corners) {
+        float[] lines = new float[16];
+        framePoint(corners, 1f / 3f, 0f, lines, 0);
+        framePoint(corners, 1f / 3f, 1f, lines, 2);
+        framePoint(corners, 2f / 3f, 0f, lines, 4);
+        framePoint(corners, 2f / 3f, 1f, lines, 6);
+        framePoint(corners, 0f, 1f / 3f, lines, 8);
+        framePoint(corners, 1f, 1f / 3f, lines, 10);
+        framePoint(corners, 0f, 2f / 3f, lines, 12);
+        framePoint(corners, 1f, 2f / 3f, lines, 14);
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glUseProgram(colorProgram);
+        GLES20.glUniform4fv(colorColor, 1, GRID_COLOR, 0);
+        gridBuf.position(0);
+        gridBuf.put(lines).position(0);
+        GLES20.glLineWidth(2f);
+        GLES20.glEnableVertexAttribArray(colorPos);
+        GLES20.glVertexAttribPointer(colorPos, 2, GLES20.GL_FLOAT, false, 0, gridBuf);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 8);
+        GLES20.glDisableVertexAttribArray(colorPos);
+        GLES20.glDisable(GLES20.GL_BLEND);
     }
 
     /** source 좌표(0..1) 사각형 테두리를 현재 viewport에 그린다. */

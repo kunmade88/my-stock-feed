@@ -19,7 +19,7 @@ final class DualRecorder implements AudioCapture.VideoClock, MuxerSink.Listener 
 
     private static final String TAG = "DualRecorder";
     static final int FRAME_RATE = 30;
-    private static final int BIT_RATE = 12_000_000;
+    private static final int BIT_RATE = 16_000_000; // 유튜브 1080p30 권장(8Mbps)보다 여유 있게
 
     final VideoEncoder[] encoders;
     private final MuxerSink[] sinks;
