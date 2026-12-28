@@ -9,7 +9,7 @@ final class Filters {
         final String name;
         final float exposure, contrast, saturation, temperature, tint, fade, vignette, grain;
         final float[] shadow, highlight;
-        /** 레트로 효과: 색 번짐, 주사선, 부드러움(블러 반경 px), 줄 흔들림. */
+        /** 레트로 효과: 색 번짐, 주사선(브라운관 TV 느낌, VHS만), 부드러움(블러 반경 px), 줄 흔들림. */
         float chroma, scanlines, soften, jitter;
         /** 캠코더 계열: '날짜 스탬프 자동'일 때 스탬프를 붙인다. */
         boolean camcorder;
@@ -58,9 +58,9 @@ final class Filters {
             new Filter("시네마",     1.00f, 1.12f, 0.95f, 0.05f, 0.00f, 0.00f, 0.30f, 0.00f, rgb(-0.04f, 0.02f, 0.06f), rgb(0.06f, 0.02f, -0.04f)),
             // 캠코더 감성 (날짜 스탬프 자동)
             new Filter("캠코더",     1.06f, 0.95f, 0.85f, -0.15f, 0.08f, 0.05f, 0.15f, 0.03f, rgb(0f, 0.02f, 0.03f), rgb(0.02f, 0.02f, 0f))
-                    .retro(0.0015f, 0.05f, 1.0f, 0f),
+                    .retro(0.0015f, 0f, 1.2f, 0f), // 실제 캠코더 녹화본에는 주사선이 없다
             new Filter("VHS",        1.02f, 0.88f, 0.75f, 0.10f, 0.05f, 0.10f, 0.30f, 0.07f, rgb(0.02f, 0f, 0.04f), rgb(0.04f, 0.02f, 0f))
-                    .retro(0.004f, 0.12f, 1.6f, 0.0025f),
+                    .retro(0.004f, 0.07f, 1.6f, 0.0025f), // 주사선은 TV로 틀어 본 느낌(약하게)
             new Filter("Y2K 디카",   1.10f, 1.15f, 1.10f, 0.05f, 0.00f, 0.00f, 0.10f, 0.02f, NONE, rgb(0.03f, 0.03f, 0.02f))
                     .retro(0.001f, 0f, 0.5f, 0f),
             // 공통 감성

@@ -67,6 +67,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "uniform vec3 uShadow;\n" +
             "uniform vec3 uHighlight;\n" +
             "uniform float uSeed;\n" +
+            "uniform float uLines;\n" +  // 주사선 개수: 결과 프레임 4px마다 1줄
             "const vec3 LUMA = vec3(0.299, 0.587, 0.114);\n" +
             "void main() {\n" +
             "  vec2 tc = vTex;\n" +
@@ -99,7 +100,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             "  c *= mix(1.0, smoothstep(0.85, 0.30, d), uColor.z);\n" +
             "  float n = fract(sin(dot(vFrame + uSeed, vec2(12.9898, 78.233))) * 43758.5453);\n" +
             "  c += (n - 0.5) * uColor.w;\n" +
-            "  c *= 1.0 - uFx.y * (0.5 + 0.5 * sin(vFrame.y * 3.14159 * 360.0));\n" +
+            "  c *= 1.0 - uFx.y * (0.5 + 0.5 * sin(vFrame.y * 3.14159 * uLines));\n" +
             "  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
             "}\n";
     private static final String VERTEX_COLOR =
@@ -160,7 +161,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
     private SurfaceTexture surfaceTexture;
     private Surface cameraSurface;
     private int oesProgram, oesPos, oesTex, oesFrame, oesMatrix;
-    private int uTone, uColor, uShadow, uHighlight, uSeed, uFx, uDirX, uDirY;
+    private int uTone, uColor, uShadow, uHighlight, uSeed, uLines, uFx, uDirX, uDirY;
     private int texProgram, texPos, texTex;
     private int stampTexture;
     private boolean stampReady;
@@ -211,6 +212,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         uShadow = GLES20.glGetUniformLocation(oesProgram, "uShadow");
         uHighlight = GLES20.glGetUniformLocation(oesProgram, "uHighlight");
         uSeed = GLES20.glGetUniformLocation(oesProgram, "uSeed");
+        uLines = GLES20.glGetUniformLocation(oesProgram, "uLines");
         uFx = GLES20.glGetUniformLocation(oesProgram, "uFx");
         uDirX = GLES20.glGetUniformLocation(oesProgram, "uDirX");
         uDirY = GLES20.glGetUniformLocation(oesProgram, "uDirY");
@@ -445,7 +447,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
                 VideoEncoder enc = r.encoders[i];
                 egl.makeCurrent(enc.eglSurface);
                 GLES20.glViewport(0, 0, enc.width, enc.height);
-                drawOes(quadBuf, recordTexCoords[i], f);
+                drawOes(quadBuf, recordTexCoords[i], f, enc.height);
                 if (stamp) drawStamp(QUAD, enc.width, enc.height);
                 egl.setPresentationTime(enc.eglSurface, ptsNs);
                 egl.swapBuffers(enc.eglSurface);
@@ -483,7 +485,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
                     throw new RuntimeException("framebuffer incomplete");
                 }
                 GLES20.glViewport(0, 0, w, h);
-                drawOes(quadBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f);
+                drawOes(quadBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f, h);
                 if (stamp) drawStamp(QUAD, w, h);
                 ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
                 GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf);
@@ -511,8 +513,8 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             for (int i = 0; i < 2; i++) {
                 posBuf.position(0);
                 posBuf.put(panels[i]).position(0);
-                drawOes(posBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f);
                 int fw = i == 0 ? 1920 : 1080, fh = i == 0 ? 1080 : 1920;
+                drawOes(posBuf, FrameGeometry.cropTexCoords(srcW, srcH, rot, aspects[i]), f, fh);
                 if (stamp) drawStamp(panels[i], fw, fh);
                 if (grid) drawGrid(panels[i]);
                 drawLoop(FrameGeometry.stripToLoop(panels[i]), colors[i], 3f);
@@ -532,12 +534,13 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
             vw = Math.round(previewH * srcAspect);
         }
         GLES20.glViewport((previewW - vw) / 2, (previewH - vh) / 2, vw, vh);
-        drawOes(quadBuf, FULL_TEX, f);
+        drawOes(quadBuf, FULL_TEX, f, srcH);
         drawOutline(FrameGeometry.cropOutline(srcW, srcH, rot, FrameGeometry.ASPECT_LANDSCAPE), YELLOW);
         drawOutline(FrameGeometry.cropOutline(srcW, srcH, rot, FrameGeometry.ASPECT_PORTRAIT), CYAN);
     }
 
-    private void drawOes(FloatBuffer positions, float[] texCoords, Filters.Filter f) {
+    /** frameHeight: 결과 프레임 세로 픽셀(주사선 간격을 해상도와 무관하게 4px로 맞춘다). */
+    private void drawOes(FloatBuffer positions, float[] texCoords, Filters.Filter f, int frameHeight) {
         GLES20.glUseProgram(oesProgram);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glUniformMatrix4fv(oesMatrix, 1, false, texMatrix, 0);
@@ -546,6 +549,7 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glUniform3fv(uShadow, 1, f.shadow, 0);
         GLES20.glUniform3fv(uHighlight, 1, f.highlight, 0);
         GLES20.glUniform1f(uSeed, (frameCount % 97) * 0.013f);
+        GLES20.glUniform1f(uLines, frameHeight / 4f);
         GLES20.glUniform4f(uFx, f.chroma, f.scanlines, f.soften, f.jitter);
         // 결과 프레임의 가로(BL→BR)·세로(BL→TL) 방향. 회전·크롭을 반영해 효과 방향을 맞춘다.
         GLES20.glUniform2f(uDirX, texCoords[2] - texCoords[0], texCoords[3] - texCoords[1]);
