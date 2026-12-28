@@ -28,6 +28,7 @@ final class MuxerSink {
     final String label;
     private final ContentResolver resolver;
     private final Uri uri;
+    private final java.io.File file;   // 미리보기: 갤러리가 아닌 앱 캐시 파일
     private final ParcelFileDescriptor pfd;
     private final MediaMuxer muxer;
     private final int expectedTracks;
@@ -58,6 +59,7 @@ final class MuxerSink {
         this.label = label;
         this.expectedTracks = expectedTracks;
         this.listener = listener;
+        this.file = null;
 
         ContentValues values = new ContentValues();
         values.put(MediaStore.Video.Media.DISPLAY_NAME, displayName);
@@ -69,6 +71,25 @@ final class MuxerSink {
         pfd = resolver.openFileDescriptor(uri, "rw");
         if (pfd == null) throw new IOException("openFileDescriptor failed");
         muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+    }
+
+    /** 앱 안 파일로 쓴다(미리보기용, 갤러리에 올리지 않음). */
+    MuxerSink(java.io.File file, String label, int expectedTracks, Listener listener) throws IOException {
+        this.resolver = null;
+        this.uri = null;
+        this.file = file;
+        this.label = label;
+        this.expectedTracks = expectedTracks;
+        this.listener = listener;
+        pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE
+                | ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_TRUNCATE);
+        muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+    }
+
+    private void discard() {
+        if (uri != null) resolver.delete(uri, null, null);
+        //noinspection ResultOfMethodCallIgnored
+        if (file != null) file.delete();
     }
 
     synchronized int addTrack(MediaFormat format) {
@@ -114,7 +135,7 @@ final class MuxerSink {
             pfd.close();
         } catch (IOException ignored) {
         }
-        resolver.delete(uri, null, null);
+        discard();
     }
 
     /** 트랙 하나가 끝났음을 알린다. 모든 트랙이 끝나면 파일을 닫고 갤러리에 공개한다. */
@@ -137,12 +158,12 @@ final class MuxerSink {
                 pfd.close();
             } catch (IOException ignored) {
             }
-            if (saved) {
+            if (saved && uri != null) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Video.Media.IS_PENDING, 0);
                 resolver.update(uri, values, null, null);
-            } else {
-                resolver.delete(uri, null, null);
+            } else if (!saved) {
+                discard();
             }
         }
         listener.onFinished(this, saved);

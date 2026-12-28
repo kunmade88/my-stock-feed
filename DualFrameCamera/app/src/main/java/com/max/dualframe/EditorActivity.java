@@ -37,6 +37,7 @@ public class EditorActivity extends Activity {
     private static final int REQ_MEDIA = 10;
     private static final int REQ_BGM = 11;
     private static final int REQ_SFX = 12;
+    private static final int REQ_PREVIEW = 13;
     private static final String PREF_KEY = "anthropic_api_key";
 
     private Project project;
@@ -119,14 +120,23 @@ public class EditorActivity extends Activity {
         progressBox = progress;
         root.addView(progress);
 
-        exportButton = Ui.label(this, "하나의 영상으로 내보내기", 17, Color.WHITE);
+        LinearLayout bottom = Ui.row(this);
+        TextView previewButton = Ui.label(this, "▶ 미리보기", 17, Color.WHITE);
+        previewButton.setGravity(Gravity.CENTER);
+        previewButton.setBackgroundColor(0xFF333333);
+        previewButton.setOnClickListener(v -> {
+            if (exporter == null) PreviewLauncher.start(this, project, -1, REQ_PREVIEW);
+        });
+        bottom.addView(previewButton, new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1f));
+        exportButton = Ui.label(this, "내보내기", 17, Color.WHITE);
         exportButton.setGravity(Gravity.CENTER);
         exportButton.setBackgroundColor(Ui.RED);
         exportButton.setOnClickListener(v -> {
             if (exporter != null) exporter.cancel();
             else startExport();
         });
-        root.addView(exportButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 60)));
+        bottom.addView(exportButton, new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1.4f));
+        root.addView(bottom);
         setContentView(root);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         renderAll();
@@ -410,6 +420,10 @@ public class EditorActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode == REQ_PREVIEW) {
+            if (data.getBooleanExtra(PreviewActivity.RESULT_EXPORT, false)) startExport();
+            return;
+        }
         List<Uri> uris = MediaHelper.resultUris(data);
         if (uris.isEmpty()) return;
         if (requestCode == REQ_BGM) {
@@ -606,7 +620,7 @@ public class EditorActivity extends Activity {
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     progressBox.setVisibility(saved ? View.VISIBLE : View.GONE);
                     progressText.setText(saved ? "완료! " + message : message);
-                    exportButton.setText("하나의 영상으로 내보내기");
+                    exportButton.setText("내보내기");
                     exportButton.setBackgroundColor(Ui.RED);
                     Toast.makeText(EditorActivity.this, message, Toast.LENGTH_LONG).show();
                 });

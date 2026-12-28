@@ -98,6 +98,9 @@ final class VlogExporter implements Runnable {
     private final Listener listener;
     private final int outW, outH;
     private final long totalUs;
+    /** null이 아니면 미리보기: 절반 해상도로 이 파일에 쓴다(갤러리에 저장하지 않음). */
+    private final java.io.File previewFile;
+    private final int bitRate;
     private volatile boolean cancelled;
 
     // GL
@@ -142,11 +145,18 @@ final class VlogExporter implements Runnable {
     private long lastPtsUs = -1;
 
     VlogExporter(Context context, Project snapshot, Listener listener) {
+        this(context, snapshot, listener, null);
+    }
+
+    VlogExporter(Context context, Project snapshot, Listener listener, java.io.File previewFile) {
         this.context = context.getApplicationContext();
         this.project = snapshot;
         this.listener = listener;
-        this.outW = snapshot.portrait ? 1080 : 1920;
-        this.outH = snapshot.portrait ? 1920 : 1080;
+        this.previewFile = previewFile;
+        int longSide = previewFile != null ? 960 : 1920, shortSide = previewFile != null ? 540 : 1080;
+        this.outW = snapshot.portrait ? shortSide : longSide;
+        this.outH = snapshot.portrait ? longSide : shortSide;
+        this.bitRate = previewFile != null ? 4_000_000 : 16_000_000;
         this.totalUs = Math.max(1, snapshot.totalUs());
     }
 
@@ -171,8 +181,11 @@ final class VlogExporter implements Runnable {
             audio = null;
 
             String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            sink = new MuxerSink(context.getContentResolver(), "Vlog_" + stamp + ".mp4", "vlog",
-                    done.outputFormat != null ? 2 : 1, (s, saved) -> result[0] = saved);
+            int tracks = done.outputFormat != null ? 2 : 1;
+            sink = previewFile != null
+                    ? new MuxerSink(previewFile, "preview", tracks, (s, saved) -> result[0] = saved)
+                    : new MuxerSink(context.getContentResolver(), "Vlog_" + stamp + ".mp4", "vlog", tracks,
+                    (s, saved) -> result[0] = saved);
             if (done.outputFormat != null) {
                 int track = sink.addTrack(done.outputFormat);
                 for (AudioMixer.Sample s : done.samples) sink.writeSample(track, s.data, s.info);
@@ -183,7 +196,8 @@ final class VlogExporter implements Runnable {
             MuxerSink finished = sink;
             sink = null;
             finished.finishTrack();
-            listener.onFinished(result[0], result[0] ? "Movies/DualFrame 에 저장했습니다" : "저장에 실패했습니다");
+            String ok = previewFile != null ? "미리보기 준비 완료" : "Movies/DualFrame 에 저장했습니다";
+            listener.onFinished(result[0], result[0] ? ok : "영상을 만들지 못했습니다");
         } catch (CancelledException e) {
             cleanupOnError(audio);
             listener.onFinished(false, "취소했습니다");
@@ -216,7 +230,7 @@ final class VlogExporter implements Runnable {
     private void encodeVideo() throws Exception {
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, 16_000_000);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);

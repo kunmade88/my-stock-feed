@@ -76,7 +76,10 @@ public class ClipEditorActivity extends Activity {
         back.setOnClickListener(v -> finish());
         top.addView(back);
         top.addView(Ui.label(this, "클립 " + (index + 1) + " 편집 · " + (clip.type == Project.Clip.PHOTO ? "사진" : "영상"),
-                18, Color.WHITE));
+                18, Color.WHITE), Ui.weight(1));
+        TextView play = Ui.label(this, "▶ 이 클립 보기", 14, Color.WHITE);
+        play.setOnClickListener(v -> PreviewLauncher.start(this, project, index, 0));
+        top.addView(play);
         root.addView(top);
 
         preview = new OverlayPreviewView(this);
