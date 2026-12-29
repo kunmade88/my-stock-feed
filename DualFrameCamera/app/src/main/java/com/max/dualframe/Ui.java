@@ -16,8 +16,10 @@ import android.widget.TextView;
 
 /** 코드로 화면을 짜기 위한 작은 도우미(칩, 버튼, 슬라이더 등). */
 final class Ui {
-    static final int BG = 0xFF121212;
-    static final int CARD = 0xFF1E1E1E;
+    static final int BG = 0xFF0F0F10;
+    static final int CARD = 0xFF1C1C1F;
+    static final int CARD2 = 0xFF2A2A2E;
+    static final int MUTED = 0xFF8E8E93;
     static final int ACCENT = 0xFFFFD54F;
     static final int RED = 0xFFE53935;
 
@@ -75,7 +77,8 @@ final class Ui {
     static TextView chip(Context c, String text, boolean selected, View.OnClickListener l) {
         TextView t = new TextView(c);
         t.setText(text);
-        t.setTextColor(Color.WHITE);
+        t.setTextColor(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_selected}, {}}, new int[]{0xFF111111, Color.WHITE}));
         t.setTextSize(13);
         t.setGravity(Gravity.CENTER);
         t.setBackgroundResource(R.drawable.chip);
@@ -86,6 +89,13 @@ final class Ui {
         lp.setMarginEnd(dp(c, 6));
         t.setLayoutParams(lp);
         t.setOnClickListener(l);
+        return t;
+    }
+
+    /** '추가' 동작용 칩(노란 글자). */
+    static TextView addChip(Context c, String text, View.OnClickListener l) {
+        TextView t = chip(c, text, false, l);
+        t.setTextColor(ACCENT);
         return t;
     }
 
@@ -184,5 +194,99 @@ final class Ui {
     static String clock(long us) {
         long s = Math.round(us / 1e6);
         return String.format(java.util.Locale.US, "%d:%02d", s / 60, s % 60);
+    }
+
+    static GradientDrawable rounded(Context c, int color, float radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(c, radiusDp));
+        return d;
+    }
+
+    /** 둥근 카드(세로). */
+    static LinearLayout card(Context c) {
+        LinearLayout card = column(c);
+        card.setBackground(rounded(c, CARD, 14));
+        int p = dp(c, 14);
+        card.setPadding(p, p, p, p);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(c, 10);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    /** 카드 안의 작은 소제목. */
+    static TextView caption(Context c, String text) {
+        TextView t = label(c, text, 12, MUTED);
+        t.setPadding(0, dp(c, 10), 0, 0);
+        return t;
+    }
+
+    /** 맨 위 막대: ← 제목 [오른쪽 버튼]. */
+    static LinearLayout topBar(Context c, String title, View.OnClickListener back, String actionText,
+                               View.OnClickListener action) {
+        LinearLayout bar = row(c);
+        int p = dp(c, 14);
+        bar.setPadding(dp(c, 6), dp(c, 8), p, dp(c, 8));
+        TextView b = label(c, "‹", 30, Color.WHITE);
+        b.setPadding(dp(c, 10), 0, dp(c, 12), dp(c, 4));
+        b.setOnClickListener(back);
+        bar.addView(b);
+        TextView t = label(c, title, 19, Color.WHITE);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        bar.addView(t, weight(1));
+        if (actionText != null) {
+            TextView a = label(c, actionText, 14, Color.WHITE);
+            a.setBackground(rounded(c, CARD2, 16));
+            a.setPadding(dp(c, 12), dp(c, 6), dp(c, 12), dp(c, 6));
+            a.setOnClickListener(action);
+            bar.addView(a);
+        }
+        return bar;
+    }
+
+    interface IntConsumer {
+        void accept(int v);
+    }
+
+    /** 밑줄형 탭 막대. 가로로 밀 수 있다. */
+    static HorizontalScrollView tabs(Context c, String[] names, int selected, IntConsumer onSelect) {
+        LinearLayout r = row(c);
+        for (int i = 0; i < names.length; i++) {
+            int idx = i;
+            TextView t = label(c, names[i], 15, i == selected ? Color.WHITE : MUTED);
+            if (i == selected) t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 8));
+            GradientDrawable under = new GradientDrawable();
+            under.setColor(i == selected ? ACCENT : Color.TRANSPARENT);
+            android.graphics.drawable.LayerDrawable bg = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{under});
+            bg.setLayerInset(0, dp(c, 14), dp(c, 40), dp(c, 14), 0);
+            t.setBackground(bg);
+            t.setOnClickListener(v -> onSelect.accept(idx));
+            r.addView(t);
+        }
+        HorizontalScrollView h = scroll(c, r);
+        ((LinearLayout.LayoutParams) h.getLayoutParams()).topMargin = 0;
+        return h;
+    }
+
+    /** 아래 고정 버튼(왼쪽 보조, 오른쪽 주요). */
+    static TextView bigButton(Context c, String text, int bg, int fg, View.OnClickListener l) {
+        TextView t = label(c, text, 16, fg);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(rounded(c, bg, 14));
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    static TextView hint(Context c, String text) {
+        TextView t = label(c, text, 12, 0xFF6E6E73);
+        t.setPadding(0, dp(c, 6), 0, 0);
+        t.setLineSpacing(0, 1.15f);
+        return t;
     }
 }

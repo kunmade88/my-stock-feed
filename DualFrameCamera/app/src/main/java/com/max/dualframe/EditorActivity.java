@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,8 +17,10 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -32,20 +35,23 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** 브이로그 편집 메인: 클립 목록, AI 자동편집, 출력·제목·음악 설정, 내보내기. */
+/** 브이로그 편집 메인: 클립 줄, AI 자동편집, 탭(스타일·제목·음악·썸네일), 미리보기·내보내기. */
 public class EditorActivity extends Activity {
     private static final int REQ_MEDIA = 10;
     private static final int REQ_BGM = 11;
     private static final int REQ_SFX = 12;
     private static final int REQ_PREVIEW = 13;
     private static final String PREF_KEY = "anthropic_api_key";
+    private static final int TAB_STYLE = 0, TAB_TITLE = 1, TAB_MUSIC = 2, TAB_THUMB = 3;
 
     private Project project;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Map<String, Bitmap> thumbs = new HashMap<>();
 
-    private LinearLayout outputBox, titleBox, audioBox, clipBox;
+    private LinearLayout clipStrip, panel;
+    private FrameLayout tabBox;
+    private int tab = TAB_STYLE;
     private TextView summary, exportButton, progressText;
     private ProgressBar progressBar;
     private View progressBox;
@@ -56,58 +62,38 @@ public class EditorActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         project = Project.current(this);
+        int pad = Ui.dp(this, 16);
 
         LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.BG);
+        root.addView(Ui.topBar(this, "브이로그 만들기", v -> finish(), "⚙ 설정", v -> showSettings(null)));
+
+        // 클립 줄
+        clipStrip = Ui.row(this);
+        clipStrip.setPadding(pad, 0, pad, 0);
+        android.widget.HorizontalScrollView strip = Ui.scroll(this, clipStrip);
+        root.addView(strip);
+        summary = Ui.label(this, "", 12, Ui.MUTED);
+        summary.setPadding(pad, Ui.dp(this, 6), pad, 0);
+        root.addView(summary);
+
+        TextView ai = Ui.bigButton(this, "✨  AI 자동편집", Ui.ACCENT, 0xFF111111, v -> startAi());
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46));
+        alp.setMargins(pad, Ui.dp(this, 10), pad, Ui.dp(this, 4));
+        root.addView(ai, alp);
+
+        tabBox = new FrameLayout(this);
+        tabBox.setPadding(Ui.dp(this, 2), 0, 0, 0);
+        root.addView(tabBox);
+        View line = new View(this);
+        line.setBackgroundColor(0xFF2A2A2E);
+        root.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
         ScrollView scroll = new ScrollView(this);
-        LinearLayout body = Ui.column(this);
-        int pad = Ui.dp(this, 16);
-        body.setPadding(pad, pad, pad, Ui.dp(this, 24));
-        scroll.addView(body);
+        panel = Ui.column(this);
+        panel.setPadding(pad, Ui.dp(this, 2), pad, Ui.dp(this, 24));
+        scroll.addView(panel);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        LinearLayout top = Ui.row(this);
-        TextView title = Ui.label(this, "브이로그 만들기", 22, Color.WHITE);
-        title.setTypeface(VlogFonts.get(getAssets(), 5));
-        top.addView(title, Ui.weight(1));
-        TextView settings = Ui.label(this, "⚙ 설정", 15, 0xFFCCCCCC);
-        settings.setPadding(pad, 0, 0, 0);
-        settings.setOnClickListener(v -> showSettings(null));
-        top.addView(settings);
-        body.addView(top);
-
-        body.addView(Ui.button(this, "✨ AI 자동편집 (순서·자르기·자막·필터)", Ui.ACCENT, v -> startAi()));
-        summary = Ui.label(this, "", 13, 0xFFAAAAAA);
-        summary.setPadding(0, Ui.dp(this, 12), 0, 0);
-        body.addView(summary);
-        clipBox = Ui.column(this);
-        body.addView(clipBox);
-        LinearLayout addRow = Ui.row(this);
-        TextView add = Ui.button(this, "+ 영상·사진 추가 (여러 개 선택)", 0xFF2A2A2A, v -> startActivityForResult(
-                MediaHelper.pickIntent(this, true, true, 100), REQ_MEDIA));
-        add.setTextColor(Ui.ACCENT);
-        addRow.addView(add, new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1f));
-        body.addView(addRow);
-
-        outputBox = Ui.column(this);
-        body.addView(outputBox);
-        titleBox = Ui.column(this);
-        body.addView(titleBox);
-        audioBox = Ui.column(this);
-        body.addView(audioBox);
-
-        TextView reset = Ui.label(this, "새 프로젝트로 시작", 13, 0xFFE57373);
-        reset.setPadding(0, Ui.dp(this, 24), 0, 0);
-        reset.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setMessage("지금 편집 중인 내용을 모두 지울까요? (원본 영상·사진은 지워지지 않습니다)")
-                .setPositiveButton("지우기", (d, w) -> {
-                    Project.replaceCurrent(this, new Project());
-                    project = Project.current(this);
-                    renderAll();
-                })
-                .setNegativeButton("취소", null)
-                .show());
-        body.addView(reset);
 
         LinearLayout progress = Ui.column(this);
         progress.setPadding(pad, Ui.dp(this, 6), pad, 0);
@@ -121,22 +107,20 @@ public class EditorActivity extends Activity {
         root.addView(progress);
 
         LinearLayout bottom = Ui.row(this);
-        TextView previewButton = Ui.label(this, "▶ 미리보기", 17, Color.WHITE);
-        previewButton.setGravity(Gravity.CENTER);
-        previewButton.setBackgroundColor(0xFF333333);
-        previewButton.setOnClickListener(v -> {
+        bottom.setPadding(pad, Ui.dp(this, 10), pad, Ui.dp(this, 14));
+        TextView previewButton = Ui.bigButton(this, "▶  미리보기", Ui.CARD2, Color.WHITE, v -> {
             if (exporter == null) PreviewLauncher.start(this, project, -1, REQ_PREVIEW);
         });
-        bottom.addView(previewButton, new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1f));
-        exportButton = Ui.label(this, "내보내기", 17, Color.WHITE);
-        exportButton.setGravity(Gravity.CENTER);
-        exportButton.setBackgroundColor(Ui.RED);
-        exportButton.setOnClickListener(v -> {
+        bottom.addView(previewButton, new LinearLayout.LayoutParams(0, Ui.dp(this, 54), 1f));
+        exportButton = Ui.bigButton(this, "내보내기", Ui.RED, Color.WHITE, v -> {
             if (exporter != null) exporter.cancel();
             else startExport();
         });
-        bottom.addView(exportButton, new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1.4f));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, Ui.dp(this, 54), 1f);
+        elp.setMarginStart(Ui.dp(this, 10));
+        bottom.addView(exportButton, elp);
         root.addView(bottom);
+
         setContentView(root);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         renderAll();
@@ -147,8 +131,7 @@ public class EditorActivity extends Activity {
         super.onResume();
         if (project != null) {
             project = Project.current(this);
-            renderClips();
-            renderAudio();
+            renderAll();
         }
     }
 
@@ -167,87 +150,128 @@ public class EditorActivity extends Activity {
 
     private void renderAll() {
         renderClips();
-        renderOutput();
-        renderTitle();
-        renderAudio();
+        renderPanel();
     }
 
-    // ---------------- 클립 목록 ----------------
+    private void renderPanel() {
+        tabBox.removeAllViews();
+        tabBox.addView(Ui.tabs(this, new String[]{"스타일", "제목", "음악", "썸네일"}, tab, i -> {
+            tab = i;
+            renderPanel();
+        }));
+        panel.removeAllViews();
+        switch (tab) {
+            case TAB_STYLE: renderStyle(); break;
+            case TAB_TITLE: renderTitle(); break;
+            case TAB_MUSIC: renderAudio(); break;
+            default: renderThumbTab(); break;
+        }
+    }
+
+    // ---------------- 클립 줄 ----------------
 
     private void renderClips() {
-        clipBox.removeAllViews();
+        clipStrip.removeAllViews();
         long total = project.totalUs();
         summary.setText(project.clips.isEmpty()
-                ? "영상과 사진을 추가하세요. 여러 개를 고르면 촬영 시간순으로 정렬됩니다."
-                : "클립 " + project.clips.size() + "개 · 총 " + Ui.clock(total) + " · 클립을 누르면 자르기·글자·스티커 편집");
+                ? "＋를 눌러 영상·사진을 여러 개 골라 보세요. 촬영 순서대로 정렬됩니다."
+                : "클립 " + project.clips.size() + "개 · 총 " + Ui.clock(total) + "   (누르면 편집, 길게 누르면 순서·삭제)");
+        int size = Ui.dp(this, 92);
         for (int i = 0; i < project.clips.size(); i++) {
             Project.Clip c = project.clips.get(i);
             int index = i;
-            LinearLayout row = Ui.row(this);
-            row.setBackgroundColor(Ui.CARD);
-            int p = Ui.dp(this, 8);
-            row.setPadding(p, p, p, p);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = Ui.dp(this, 8);
-            row.setLayoutParams(lp);
-
+            FrameLayout card = new FrameLayout(this);
+            card.setBackground(Ui.rounded(this, Ui.CARD, 12));
+            card.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), Ui.dp(EditorActivity.this, 12));
+                }
+            });
+            card.setClipToOutline(true);
             ImageView thumb = new ImageView(this);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            thumb.setBackgroundColor(Color.BLACK);
-            row.addView(thumb, new LinearLayout.LayoutParams(Ui.dp(this, 84), Ui.dp(this, 84)));
+            card.addView(thumb, new FrameLayout.LayoutParams(size, size));
             loadThumb(c, thumb);
 
-            LinearLayout info = Ui.column(this);
-            info.setPadding(Ui.dp(this, 10), 0, 0, 0);
-            String kind = c.type == Project.Clip.PHOTO ? "사진" : "영상";
-            info.addView(Ui.label(this, (i + 1) + ". " + kind + " · " + Ui.seconds(c.durationUs())
-                    + (c.type == Project.Clip.VIDEO && (c.trimStartUs > 0 || c.trimEndUs < c.sourceUs) ? " (자름)" : ""),
-                    15, Color.WHITE));
-            StringBuilder sb = new StringBuilder();
-            if (i > 0 && c.transition != Project.TR_NONE) sb.append("전환: ").append(Project.TRANSITIONS[c.transition]).append("  ");
-            if (!c.texts.isEmpty()) sb.append("글자 ").append(c.texts.size()).append("  ");
-            if (!c.stickers.isEmpty()) sb.append("스티커 ").append(c.stickers.size());
-            String firstText = null;
-            for (Project.TextItem t : c.texts) if (t.text != null && !t.text.trim().isEmpty()) { firstText = t.text.trim(); break; }
-            if (firstText != null) sb.append("\n“").append(firstText.length() > 20 ? firstText.substring(0, 20) + "…" : firstText).append("”");
-            if (sb.length() > 0) info.addView(Ui.label(this, sb.toString(), 12, 0xFFAAAAAA));
-            row.addView(info, Ui.weight(1));
+            TextView num = Ui.label(this, String.valueOf(i + 1), 11, Color.WHITE);
+            num.setBackground(Ui.rounded(this, 0xAA000000, 8));
+            num.setPadding(Ui.dp(this, 6), Ui.dp(this, 1), Ui.dp(this, 6), Ui.dp(this, 1));
+            FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+            nlp.setMargins(Ui.dp(this, 5), Ui.dp(this, 5), 0, 0);
+            card.addView(num, nlp);
 
-            LinearLayout btns = Ui.column(this);
-            btns.addView(smallButton("▲", v -> move(index, -1)));
-            btns.addView(smallButton("▼", v -> move(index, 1)));
-            btns.addView(smallButton("✕", v -> {
-                project.clips.remove(index);
-                project.save(this);
-                renderClips();
-            }));
-            row.addView(btns);
-            row.setOnClickListener(v -> {
+            StringBuilder badge = new StringBuilder(c.type == Project.Clip.PHOTO ? "사진 " : "");
+            badge.append(Ui.seconds(c.durationUs()));
+            if (!c.texts.isEmpty()) badge.append(" · 글").append(c.texts.size());
+            TextView dur = Ui.label(this, badge.toString(), 10, Color.WHITE);
+            dur.setBackground(Ui.rounded(this, 0xAA000000, 6));
+            dur.setPadding(Ui.dp(this, 5), Ui.dp(this, 1), Ui.dp(this, 5), Ui.dp(this, 1));
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+            dlp.setMargins(0, 0, Ui.dp(this, 5), Ui.dp(this, 5));
+            card.addView(dur, dlp);
+
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
+            lp.setMarginEnd(Ui.dp(this, 8));
+            card.setOnClickListener(v -> {
                 project.save(this);
                 startActivity(new Intent(this, ClipEditorActivity.class).putExtra(ClipEditorActivity.EXTRA_INDEX, index));
             });
-            clipBox.addView(row);
+            card.setOnLongClickListener(v -> {
+                clipMenu(index);
+                return true;
+            });
+            clipStrip.addView(card, lp);
         }
+        TextView add = Ui.label(this, "＋\n추가", 15, Ui.ACCENT);
+        add.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable d = Ui.rounded(this, Color.TRANSPARENT, 12);
+        d.setStroke(Ui.dp(this, 1.5f), 0xFF48484A, Ui.dp(this, 6), Ui.dp(this, 4));
+        add.setBackground(d);
+        add.setOnClickListener(v -> startActivityForResult(MediaHelper.pickIntent(this, true, true, 100), REQ_MEDIA));
+        clipStrip.addView(add, new LinearLayout.LayoutParams(size, size));
+    }
+
+    private void clipMenu(int index) {
+        String[] items = {"앞으로 옮기기", "뒤로 옮기기", "복제", "삭제"};
+        new AlertDialog.Builder(this).setTitle("클립 " + (index + 1)).setItems(items, (d, w) -> {
+            if (w == 0) move(index, -1);
+            else if (w == 1) move(index, 1);
+            else if (w == 2) {
+                try {
+                    project.clips.add(index + 1, Project.clipFromJson(Project.clipToJson(project.clips.get(index))));
+                } catch (Exception ignored) {
+                }
+                project.save(this);
+                renderClips();
+            } else {
+                project.clips.remove(index);
+                project.save(this);
+                renderClips();
+            }
+        }).show();
     }
 
     private TextView smallButton(String text, View.OnClickListener l) {
         TextView t = Ui.label(this, text, 15, Color.WHITE);
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(l);
-        t.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 28)));
+        t.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 32)));
         return t;
     }
 
     private void loadThumb(Project.Clip c, ImageView view) {
-        String key = c.uri.toString();
+        String key = c.uri.toString() + "@" + c.trimStartUs;
         Bitmap cached = thumbs.get(key);
         if (cached != null) {
             view.setImageBitmap(cached);
             return;
         }
         loader.execute(() -> {
-            Bitmap b = MediaHelper.frame(this, c, Math.min(1_000_000, c.sourceUs / 2), 240, false);
+            long at = c.type == Project.Clip.VIDEO ? c.trimStartUs + Math.min(1_000_000, c.durationUs() / 2) : 0;
+            Bitmap b = MediaHelper.frame(this, c, at, 240, false);
             main.post(() -> {
                 if (b == null || isDestroyed()) return;
                 thumbs.put(key, b);
@@ -264,38 +288,45 @@ public class EditorActivity extends Activity {
         renderClips();
     }
 
-    // ---------------- 출력 설정 ----------------
+    // ---------------- 스타일 탭 ----------------
 
-    private void renderOutput() {
-        outputBox.removeAllViews();
-        outputBox.addView(Ui.header(this, "화면"));
+    private void renderStyle() {
+        LinearLayout ratio = Ui.card(this);
+        ratio.addView(Ui.label(this, "화면 비율", 15, Color.WHITE));
         LinearLayout r = Ui.row(this);
-        r.addView(Ui.chip(this, "16:9 유튜브", !project.portrait, v -> { project.portrait = false; renderOutput(); }));
-        r.addView(Ui.chip(this, "9:16 쇼츠·릴스", project.portrait, v -> { project.portrait = true; renderOutput(); }));
-        r.addView(Ui.chip(this, project.fill ? "꽉 채우기" : "여백 맞추기", true, v -> { project.fill = !project.fill; renderOutput(); }));
-        outputBox.addView(Ui.scroll(this, r));
+        r.addView(Ui.chip(this, "16:9 유튜브", !project.portrait, v -> { project.portrait = false; renderPanel(); }));
+        r.addView(Ui.chip(this, "9:16 쇼츠·릴스", project.portrait, v -> { project.portrait = true; renderPanel(); }));
+        ratio.addView(Ui.scroll(this, r));
+        LinearLayout r2 = Ui.row(this);
+        r2.addView(Ui.chip(this, "꽉 채우기", project.fill, v -> { project.fill = true; renderPanel(); }));
+        r2.addView(Ui.chip(this, "여백 맞추기", !project.fill, v -> { project.fill = false; renderPanel(); }));
+        ratio.addView(Ui.scroll(this, r2));
+        panel.addView(ratio);
 
-        outputBox.addView(Ui.header(this, "🎬 영화처럼 만들기"));
-        LinearLayout cine = Ui.row(this);
-        cine.addView(Ui.chip(this, project.letterbox ? "영화 화면비 켬" : "영화 화면비 끔", project.letterbox, v -> {
-            project.letterbox = !project.letterbox;
-            renderOutput();
-        }));
-        cine.addView(Ui.chip(this, "시네마틱 한 번에 적용", false, v -> applyCinematic()));
-        outputBox.addView(Ui.scroll(this, cine));
-        TextView cineHint = Ui.label(this, "영화 화면비: 위아래 검은 띠(16:9는 2.39:1, 9:16은 4:5) + 시작·끝 페이드. "
-                + "'한 번에 적용'은 시네마 필터, 디졸브 전환, 사진 천천히 확대까지 함께 설정합니다.", 12, 0xFF888888);
-        outputBox.addView(cineHint);
-
-        outputBox.addView(Ui.header(this, "필터 (영상 전체)"));
+        LinearLayout filter = Ui.card(this);
+        filter.addView(Ui.label(this, "필터", 15, Color.WHITE));
         LinearLayout f = Ui.row(this);
         for (int i = 0; i < Filters.ALL.length; i++) {
             int fi = i;
-            f.addView(Ui.chip(this, Filters.ALL[i].name, project.filter == i, v -> { project.filter = fi; renderOutput(); }));
+            f.addView(Ui.chip(this, Filters.ALL[i].name, project.filter == i, v -> { project.filter = fi; renderPanel(); }));
         }
-        outputBox.addView(Ui.scroll(this, f));
+        filter.addView(Ui.scroll(this, f));
+        panel.addView(filter);
 
-        outputBox.addView(Ui.header(this, "장면 전환 (모든 클립에 한 번에)"));
+        LinearLayout cine = Ui.card(this);
+        cine.addView(Ui.label(this, "🎬 영화처럼", 15, Color.WHITE));
+        LinearLayout c = Ui.row(this);
+        c.addView(Ui.chip(this, "한 번에 적용", false, v -> applyCinematic()));
+        c.addView(Ui.chip(this, "위아래 검은 띠", project.letterbox, v -> {
+            project.letterbox = !project.letterbox;
+            renderPanel();
+        }));
+        cine.addView(Ui.scroll(this, c));
+        cine.addView(Ui.hint(this, "'한 번에 적용' = 검은 띠 + 시네마 필터 + 디졸브 전환 + 사진 천천히 확대"));
+        panel.addView(cine);
+
+        LinearLayout tr = Ui.card(this);
+        tr.addView(Ui.label(this, "장면 전환 (모든 클립에 적용)", 15, Color.WHITE));
         LinearLayout t = Ui.row(this);
         for (int i = 0; i < Project.TRANSITIONS.length; i++) {
             int ti = i;
@@ -305,7 +336,22 @@ public class EditorActivity extends Activity {
                 Toast.makeText(this, "모든 클립에 '" + Project.TRANSITIONS[ti] + "' 전환을 적용했습니다", Toast.LENGTH_SHORT).show();
             }));
         }
-        outputBox.addView(Ui.scroll(this, t));
+        tr.addView(Ui.scroll(this, t));
+        tr.addView(Ui.hint(this, "클립마다 다르게 하려면 클립을 눌러 '전환' 탭에서 고르세요."));
+        panel.addView(tr);
+
+        TextView reset = Ui.label(this, "새 프로젝트로 시작", 13, 0xFFE57373);
+        reset.setPadding(0, Ui.dp(this, 20), 0, 0);
+        reset.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setMessage("지금 편집 중인 내용을 모두 지울까요? (원본 영상·사진은 지워지지 않습니다)")
+                .setPositiveButton("지우기", (d, w) -> {
+                    Project.replaceCurrent(this, new Project());
+                    project = Project.current(this);
+                    renderAll();
+                })
+                .setNegativeButton("취소", null)
+                .show());
+        panel.addView(reset);
     }
 
     private void applyCinematic() {
@@ -316,17 +362,17 @@ public class EditorActivity extends Activity {
             c.transition = k == 0 ? Project.TR_NONE : Project.TR_DISSOLVE;
             if (c.type == Project.Clip.PHOTO) c.kenBurns = true;
         }
-        if (project.titleFont < 2) project.titleFont = 4;   // 영화 제목엔 깔끔한 글꼴
+        if (project.titleFont < 2) project.titleFont = 4;
         project.titleTyping = false;
         renderAll();
         Toast.makeText(this, "시네마틱 설정을 적용했습니다", Toast.LENGTH_SHORT).show();
     }
 
-    // ---------------- 제목 ----------------
+    // ---------------- 제목 탭 ----------------
 
     private void renderTitle() {
-        titleBox.removeAllViews();
-        titleBox.addView(Ui.header(this, "제목 (영상 처음 4초, 화면 가운데)"));
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.label(this, "영상 처음 4초, 화면 가운데에 나옵니다", 13, Ui.MUTED));
         EditText e = Ui.edit(this, "예) 부산 당일치기 · Busan Day Trip", project.title);
         e.setTypeface(VlogFonts.get(getAssets(), project.titleFont));
         e.addTextChangedListener(new TextWatcher() {
@@ -334,59 +380,58 @@ public class EditorActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) { project.title = s.toString(); }
         });
-        titleBox.addView(e);
-        LinearLayout fonts = Ui.row(this);
-        for (int i = 0; i < VlogFonts.count(); i++) {
-            int fi = i;
-            TextView chip = Ui.chip(this, VlogFonts.NAMES[i], project.titleFont == i, v -> { project.titleFont = fi; renderTitle(); });
-            chip.setTypeface(VlogFonts.get(getAssets(), i));
-            fonts.addView(chip);
-        }
-        titleBox.addView(Ui.scroll(this, fonts));
-        LinearLayout colors = Ui.row(this);
-        for (int i = 0; i < TextOverlay.COLORS.length; i++) {
-            int ci = i;
-            colors.addView(Ui.swatch(this, TextOverlay.COLORS[i], project.titleColor == i, v -> { project.titleColor = ci; renderTitle(); }));
-        }
-        titleBox.addView(Ui.scroll(this, colors));
-        LinearLayout styles = Ui.row(this);
-        for (int i = 0; i < TextOverlay.STYLE_NAMES.length; i++) {
-            int si = i;
-            styles.addView(Ui.chip(this, TextOverlay.STYLE_NAMES[i], project.titleStyle == i, v -> { project.titleStyle = si; renderTitle(); }));
-        }
-        styles.addView(Ui.chip(this, project.titleTyping ? "타이핑 효과 켬" : "타이핑 효과 끔", project.titleTyping, v -> {
+        card.addView(e);
+        TextStyleUi.addControls(this, card, new TextStyleUi.Target() {
+            public int font() { return project.titleFont; }
+            public void font(int v) { project.titleFont = v; }
+            public int size() { return 0; }
+            public void size(int v) {}
+            public int color() { return project.titleColor; }
+            public void color(int v) { project.titleColor = v; }
+            public int style() { return project.titleStyle; }
+            public void style(int v) { project.titleStyle = v; }
+        }, false, () -> {}, this::renderPanel);
+        card.addView(Ui.caption(this, "효과"));
+        LinearLayout fx = Ui.row(this);
+        fx.addView(Ui.chip(this, "타자 효과", project.titleTyping, v -> {
             project.titleTyping = !project.titleTyping;
-            renderTitle();
+            renderPanel();
         }));
-        titleBox.addView(Ui.scroll(this, styles));
+        card.addView(Ui.scroll(this, fx));
+        panel.addView(card);
+        panel.addView(Ui.hint(this, "장면마다 자막은 클립을 눌러 '글자' 탭에서 넣을 수 있어요."));
     }
 
-    // ---------------- 음악 · 효과음 ----------------
+    // ---------------- 음악 탭 ----------------
 
     private void renderAudio() {
-        audioBox.removeAllViews();
-        audioBox.addView(Ui.header(this, "배경음악"));
+        LinearLayout bgm = Ui.card(this);
+        bgm.addView(Ui.label(this, "배경음악", 15, Color.WHITE));
         LinearLayout r = Ui.row(this);
-        r.addView(Ui.chip(this, project.bgm == null ? "+ 음악 파일 선택" : "♪ " + shorten(project.bgmName, 18), project.bgm != null,
-                v -> startActivityForResult(MediaHelper.pickAudioIntent(), REQ_BGM)));
-        if (project.bgm != null) {
-            r.addView(Ui.chip(this, "빼기", false, v -> { project.bgm = null; project.bgmName = null; renderAudio(); }));
+        if (project.bgm == null) {
+            r.addView(Ui.addChip(this, "＋ 음악 파일 선택", v -> startActivityForResult(MediaHelper.pickAudioIntent(), REQ_BGM)));
+        } else {
+            r.addView(Ui.chip(this, "♪ " + shorten(project.bgmName, 18), true,
+                    v -> startActivityForResult(MediaHelper.pickAudioIntent(), REQ_BGM)));
+            r.addView(Ui.chip(this, "빼기", false, v -> { project.bgm = null; project.bgmName = null; renderPanel(); }));
         }
-        audioBox.addView(Ui.scroll(this, r));
-        audioBox.addView(Ui.slider(this, "음악 볼륨", 100, Math.round(project.bgmVolume * 100),
+        bgm.addView(Ui.scroll(this, r));
+        bgm.addView(Ui.slider(this, "음악", 100, Math.round(project.bgmVolume * 100),
                 (v, u) -> project.bgmVolume = v / 100f, v -> v + "%"));
-        audioBox.addView(Ui.slider(this, "원본 소리", 100, Math.round(project.originalVolume * 100),
+        bgm.addView(Ui.slider(this, "원본 소리", 100, Math.round(project.originalVolume * 100),
                 (v, u) -> project.originalVolume = v / 100f, v -> v + "%"));
-        audioBox.addView(Ui.label(this, "음악은 영상 길이에 맞춰 반복되고, 처음엔 서서히 커지고 끝에서 서서히 줄어듭니다. "
-                + "무료 음악은 유튜브 오디오 보관함 등에서 받아 쓰세요.", 12, 0xFF888888));
+        bgm.addView(Ui.hint(this, "영상 길이에 맞춰 반복되고, 처음과 끝은 자연스럽게 커지고 줄어듭니다. "
+                + "무료 음악은 유튜브 오디오 보관함 등에서 받으세요."));
+        panel.addView(bgm);
 
-        audioBox.addView(Ui.header(this, "효과음 (클립 편집 화면에서 장면에 맞춰 넣을 수도 있어요)"));
+        LinearLayout sfxCard = Ui.card(this);
+        sfxCard.addView(Ui.label(this, "효과음", 15, Color.WHITE));
         LinearLayout add = Ui.row(this);
         for (String[] s : ClipEditorActivity.BUILTIN_SFX) {
-            add.addView(Ui.chip(this, "+ " + s[0], false, v -> addSfx(Uri.parse(s[1]), s[0])));
+            add.addView(Ui.chip(this, s[0], false, v -> addSfx(Uri.parse(s[1]), s[0])));
         }
-        add.addView(Ui.chip(this, "+ 내 파일", false, v -> startActivityForResult(MediaHelper.pickAudioIntent(), REQ_SFX)));
-        audioBox.addView(Ui.scroll(this, add));
+        add.addView(Ui.addChip(this, "＋ 내 파일", v -> startActivityForResult(MediaHelper.pickAudioIntent(), REQ_SFX)));
+        sfxCard.addView(Ui.scroll(this, add));
         long total = Math.max(1, project.totalUs());
         List<Project.Sfx> list = new ArrayList<>(project.sfx);
         list.sort((a, b) -> Long.compare(a.atUs, b.atUs));
@@ -395,9 +440,12 @@ public class EditorActivity extends Activity {
             LinearLayout slider = Ui.slider(this, shorten(s.name, 8), (int) (total / 100_000),
                     (int) (Math.min(s.atUs, total) / 100_000), (v, u) -> s.atUs = v * 100_000L, v -> Ui.clock(v * 100_000L));
             row.addView(slider, Ui.weight(1));
-            row.addView(smallButton("✕", v -> { project.sfx.remove(s); renderAudio(); }));
-            audioBox.addView(row);
+            row.addView(smallButton("✕", v -> { project.sfx.remove(s); renderPanel(); }));
+            sfxCard.addView(row);
         }
+        sfxCard.addView(Ui.hint(this, list.isEmpty() ? "장면에 딱 맞추려면 클립 편집의 '효과음' 탭에서 넣으세요."
+                : "막대를 움직여 나오는 시각을 정합니다."));
+        panel.addView(sfxCard);
     }
 
     private void addSfx(Uri uri, String name) {
@@ -406,12 +454,34 @@ public class EditorActivity extends Activity {
         s.name = name;
         s.atUs = 0;
         project.sfx.add(s);
-        renderAudio();
+        renderPanel();
     }
 
     private static String shorten(String s, int n) {
         if (s == null) return "";
         return s.length() > n ? s.substring(0, n) + "…" : s;
+    }
+
+    // ---------------- 썸네일 탭 ----------------
+
+    private void renderThumbTab() {
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.label(this, "유튜브 썸네일 · 쇼츠 표지", 15, Color.WHITE));
+        card.addView(Ui.hint(this, "영상 속 한 장면(또는 다른 사진)을 고르고 큰 글자·스티커를 얹어 "
+                + "1280×720(유튜브) 또는 1080×1920(쇼츠) 이미지로 저장합니다."));
+        TextView open = Ui.bigButton(this, project.thumb == null ? "썸네일 만들기" : "썸네일 이어서 편집",
+                Ui.ACCENT, 0xFF111111, v -> {
+                    if (project.clips.isEmpty() && project.thumb == null) {
+                        Toast.makeText(this, "먼저 영상이나 사진을 추가하세요", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    project.save(this);
+                    startActivity(new Intent(this, ThumbnailActivity.class));
+                });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48));
+        lp.topMargin = Ui.dp(this, 12);
+        card.addView(open, lp);
+        panel.addView(card);
     }
 
     // ---------------- 파일 고르기 결과 ----------------
@@ -450,7 +520,7 @@ public class EditorActivity extends Activity {
                     project.clips.addAll(loaded);
                     project.save(this);
                     renderClips();
-                    renderAudio();
+                    renderPanel();
                     if (loaded.size() < uris.size()) {
                         Toast.makeText(this, "읽을 수 없는 파일 " + (uris.size() - loaded.size()) + "개를 건너뛰었습니다",
                                 Toast.LENGTH_LONG).show();
@@ -602,7 +672,7 @@ public class EditorActivity extends Activity {
         progressBar.setProgress(0);
         progressText.setText("소리 섞는 중…");
         exportButton.setText("취소");
-        exportButton.setBackgroundColor(0xFF555555);
+        exportButton.setBackground(Ui.rounded(this, 0xFF555555, 14));
         exporter = new VlogExporter(this, project.deepCopy(), new VlogExporter.Listener() {
             @Override
             public void onProgress(int percent) {
@@ -621,7 +691,7 @@ public class EditorActivity extends Activity {
                     progressBox.setVisibility(saved ? View.VISIBLE : View.GONE);
                     progressText.setText(saved ? "완료! " + message : message);
                     exportButton.setText("내보내기");
-                    exportButton.setBackgroundColor(Ui.RED);
+                    exportButton.setBackground(Ui.rounded(EditorActivity.this, Ui.RED, 14));
                     Toast.makeText(EditorActivity.this, message, Toast.LENGTH_LONG).show();
                 });
             }

@@ -11,7 +11,10 @@ import android.util.Log;
  * (라이선스: assets/fonts/ 의 OFL·Apache 문서)
  */
 final class VlogFonts {
-    static final String[] NAMES = {"타자기", "타자기 깔끔", "노토 산스", "노토 산스 굵게", "프리젠테이션", "프리젠테이션 굵게"};
+    static final String[] NAMES = {"타자기", "타자기 깔끔", "노토 산스", "노토 산스 굵게", "프리젠테이션", "프리젠테이션 굵게",
+            "검은고딕", "도현", "주아", "손글씨", "BEBAS 제목"};
+    /** 유튜브 제목·썸네일에 많이 쓰는 글꼴부터 보여 줄 순서. */
+    static final int[] ORDER = {6, 7, 8, 10, 4, 5, 2, 3, 9, 0, 1};
     private static final Typeface[] cache = new Typeface[NAMES.length];
 
     private VlogFonts() {}
@@ -42,6 +45,23 @@ final class VlogFonts {
                     tf = single(f);
                     break;
                 }
+                case 6:
+                    tf = single(new Font.Builder(assets, "fonts/BlackHanSans-Regular.ttf").build());
+                    break;
+                case 7:
+                    tf = single(new Font.Builder(assets, "fonts/DoHyeon-Regular.ttf").build());
+                    break;
+                case 8:
+                    tf = single(new Font.Builder(assets, "fonts/Jua-Regular.ttf").build());
+                    break;
+                case 9:
+                    tf = single(new Font.Builder(assets, "fonts/NanumPenScript-Regular.ttf").build());
+                    break;
+                case 10:   // 영문은 Bebas Neue, 한글은 검은고딕
+                    tf = pair(assets, "fonts/BebasNeue-Regular.ttf", "fonts/BlackHanSans-Regular.ttf");
+                    break;
+                case 4:
+                case 5:
                 default: {
                     String file = index == 5 ? "fonts/Freesentation-Bold.ttf" : "fonts/Freesentation-Regular.ttf";
                     tf = single(new Font.Builder(assets, file).setWeight(index == 5 ? 700 : 400).build());

@@ -24,8 +24,8 @@ final class Project {
     static final int TR_NONE = 0, TR_DISSOLVE = 1, TR_FADE = 2, TR_WHITE = 3, TR_SLIDE = 4, TR_ZOOM = 5;
     static final long TRANSITION_US = 600_000;
     static final long DEFAULT_PHOTO_US = 3_000_000;
-    static final float[] TEXT_SIZES = {0.045f, 0.06f, 0.08f, 0.11f};
-    static final String[] TEXT_SIZE_NAMES = {"작게", "보통", "크게", "아주 크게"};
+    static final float[] TEXT_SIZES = {0.045f, 0.06f, 0.08f, 0.11f, 0.16f};
+    static final String[] TEXT_SIZE_NAMES = {"작게", "보통", "크게", "아주 크게", "초대형"};
 
     static final class TextItem {
         String text = "";
@@ -97,6 +97,10 @@ final class Project {
     int filter;
     boolean letterbox;        // 영화 화면비(2.39:1) 검은 띠
     String title = "";
+    /** 썸네일: 배경 장면(uri, trimStartUs=장면 시각) + 글자·스티커. 없으면 null. */
+    Clip thumb;
+    int thumbFilter = 1;          // 0 원본, 1 선명하게, 2 아주 선명, 3 흑백
+    boolean thumbPortrait;
     int titleFont = 0;
     int titleColor = 0;
     int titleStyle = TextOverlay.STYLE_SHADOW;
@@ -174,26 +178,8 @@ final class Project {
         }
         o.put("sfx", sa);
         JSONArray ca = new JSONArray();
-        for (Clip c : clips) {
-            JSONObject co = new JSONObject();
-            co.put("type", c.type).put("uri", c.uri.toString()).put("source", c.sourceUs)
-                    .put("trimStart", c.trimStartUs).put("trimEnd", c.trimEndUs).put("photo", c.photoUs)
-                    .put("transition", c.transition).put("kenBurns", c.kenBurns).put("modified", c.modified);
-            JSONArray ta = new JSONArray();
-            for (TextItem t : c.texts) {
-                ta.put(new JSONObject().put("text", t.text).put("start", t.startUs).put("end", t.endUs)
-                        .put("font", t.font).put("size", t.size).put("color", t.color).put("style", t.style)
-                        .put("x", t.x).put("y", t.y).put("typing", t.typing).put("ai", t.ai));
-            }
-            co.put("texts", ta);
-            JSONArray st = new JSONArray();
-            for (Sticker s : c.stickers) {
-                st.put(new JSONObject().put("uri", s.uri.toString()).put("x", s.x).put("y", s.y)
-                        .put("scale", s.scale).put("start", s.startUs).put("end", s.endUs));
-            }
-            co.put("stickers", st);
-            ca.put(co);
-        }
+        for (Clip c : clips) ca.put(clipToJson(c));
+        if (thumb != null) o.put("thumb", clipToJson(thumb).put("thumbFilter", thumbFilter).put("thumbPortrait", thumbPortrait));
         o.put("clips", ca);
         return o;
     }
@@ -226,50 +212,78 @@ final class Project {
             p.sfx.add(s);
         }
         JSONArray ca = o.optJSONArray("clips");
-        for (int i = 0; ca != null && i < ca.length(); i++) {
-            JSONObject co = ca.optJSONObject(i);
-            Clip c = new Clip();
-            c.type = co.optInt("type");
-            c.uri = Uri.parse(co.optString("uri"));
-            c.sourceUs = co.optLong("source");
-            c.trimStartUs = co.optLong("trimStart");
-            c.trimEndUs = co.optLong("trimEnd", c.sourceUs);
-            c.photoUs = co.optLong("photo", DEFAULT_PHOTO_US);
-            c.transition = co.optInt("transition");
-            c.kenBurns = co.optBoolean("kenBurns", true);
-            c.modified = co.optLong("modified");
-            JSONArray ta = co.optJSONArray("texts");
-            for (int j = 0; ta != null && j < ta.length(); j++) {
-                JSONObject to = ta.optJSONObject(j);
-                TextItem t = new TextItem();
-                t.text = to.optString("text");
-                t.startUs = to.optLong("start");
-                t.endUs = to.optLong("end", -1);
-                t.font = to.optInt("font");
-                t.size = to.optInt("size", 1);
-                t.color = to.optInt("color");
-                t.style = to.optInt("style");
-                t.x = (float) to.optDouble("x", 0.5);
-                t.y = (float) to.optDouble("y", 0.85);
-                t.typing = to.optBoolean("typing", true);
-                t.ai = to.optBoolean("ai");
-                c.texts.add(t);
-            }
-            JSONArray st = co.optJSONArray("stickers");
-            for (int j = 0; st != null && j < st.length(); j++) {
-                JSONObject so = st.optJSONObject(j);
-                Sticker s = new Sticker();
-                s.uri = Uri.parse(so.optString("uri"));
-                s.x = (float) so.optDouble("x", 0.75);
-                s.y = (float) so.optDouble("y", 0.3);
-                s.scale = (float) so.optDouble("scale", 0.3);
-                s.startUs = so.optLong("start");
-                s.endUs = so.optLong("end", -1);
-                c.stickers.add(s);
-            }
-            p.clips.add(c);
+        for (int i = 0; ca != null && i < ca.length(); i++) p.clips.add(clipFromJson(ca.optJSONObject(i)));
+        JSONObject th = o.optJSONObject("thumb");
+        if (th != null) {
+            p.thumb = clipFromJson(th);
+            p.thumbFilter = th.optInt("thumbFilter", 1);
+            p.thumbPortrait = th.optBoolean("thumbPortrait");
         }
         return p;
+    }
+
+    static JSONObject clipToJson(Clip c) throws JSONException {
+        JSONObject co = new JSONObject();
+        co.put("type", c.type).put("uri", c.uri.toString()).put("source", c.sourceUs)
+                .put("trimStart", c.trimStartUs).put("trimEnd", c.trimEndUs).put("photo", c.photoUs)
+                .put("transition", c.transition).put("kenBurns", c.kenBurns).put("modified", c.modified);
+        JSONArray ta = new JSONArray();
+        for (TextItem t : c.texts) {
+            ta.put(new JSONObject().put("text", t.text).put("start", t.startUs).put("end", t.endUs)
+                    .put("font", t.font).put("size", t.size).put("color", t.color).put("style", t.style)
+                    .put("x", t.x).put("y", t.y).put("typing", t.typing).put("ai", t.ai));
+        }
+        co.put("texts", ta);
+        JSONArray st = new JSONArray();
+        for (Sticker s : c.stickers) {
+            st.put(new JSONObject().put("uri", s.uri.toString()).put("x", s.x).put("y", s.y)
+                    .put("scale", s.scale).put("start", s.startUs).put("end", s.endUs));
+        }
+        co.put("stickers", st);
+        return co;
+    }
+
+    static Clip clipFromJson(JSONObject co) {
+        Clip c = new Clip();
+        c.type = co.optInt("type");
+        c.uri = Uri.parse(co.optString("uri"));
+        c.sourceUs = co.optLong("source");
+        c.trimStartUs = co.optLong("trimStart");
+        c.trimEndUs = co.optLong("trimEnd", c.sourceUs);
+        c.photoUs = co.optLong("photo", DEFAULT_PHOTO_US);
+        c.transition = co.optInt("transition");
+        c.kenBurns = co.optBoolean("kenBurns", true);
+        c.modified = co.optLong("modified");
+        JSONArray ta = co.optJSONArray("texts");
+        for (int j = 0; ta != null && j < ta.length(); j++) {
+            JSONObject to = ta.optJSONObject(j);
+            TextItem t = new TextItem();
+            t.text = to.optString("text");
+            t.startUs = to.optLong("start");
+            t.endUs = to.optLong("end", -1);
+            t.font = to.optInt("font");
+            t.size = to.optInt("size", 1);
+            t.color = to.optInt("color");
+            t.style = to.optInt("style");
+            t.x = (float) to.optDouble("x", 0.5);
+            t.y = (float) to.optDouble("y", 0.85);
+            t.typing = to.optBoolean("typing", true);
+            t.ai = to.optBoolean("ai");
+            c.texts.add(t);
+        }
+        JSONArray st = co.optJSONArray("stickers");
+        for (int j = 0; st != null && j < st.length(); j++) {
+            JSONObject so = st.optJSONObject(j);
+            Sticker s = new Sticker();
+            s.uri = Uri.parse(so.optString("uri"));
+            s.x = (float) so.optDouble("x", 0.75);
+            s.y = (float) so.optDouble("y", 0.3);
+            s.scale = (float) so.optDouble("scale", 0.3);
+            s.startUs = so.optLong("start");
+            s.endUs = so.optLong("end", -1);
+            c.stickers.add(s);
+        }
+        return c;
     }
 
     /** 편집 화면들이 같은 프로젝트를 공유한다. */

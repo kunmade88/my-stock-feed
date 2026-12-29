@@ -41,6 +41,13 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ThumbnailActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".PreviewActivity"
             android:exported="false"
             android:screenOrientation="portrait"

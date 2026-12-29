@@ -16,12 +16,13 @@ GitHub 저장소의 **Releases → `DualFrame (latest build)` → `DualFrame.apk
 - **브이로그 편집**(촬영 화면 왼쪽 아래 노란 버튼)
   - 영상·사진 여러 개 선택(Android 13+ 체크형 갤러리 선택기), 촬영 시간순 자동 정렬, 편집 내용 자동 저장
   - 클립별: 앞뒤 자르기, 사진 길이·천천히 확대(Ken Burns), 장면 전환(디졸브·페이드·화이트·슬라이드·줌)
-  - 글자 여러 개: 글꼴 6종(타자기, 타자기 깔끔, 노토 산스, 노토 산스 굵게, 프리젠테이션, 프리젠테이션 굵게), 크기, 색 7종, 배경(그림자·외곽선·박스·반투명 띠), 위치(끌어서 이동), 표시 시간, 타이핑 효과
+  - 글자 여러 개: 글꼴 11종(검은고딕, 도현, 주아, BEBAS 제목, 프리젠테이션, 노토 산스, 손글씨, 타자기 등), 크기, 색 7종, 꾸미기(그림자·외곽선·박스·반투명 띠·굵은 테두리), 위치(끌어서 이동), 표시 시간, 타이핑 효과
   - 스티커: 사진(PNG 투명 배경 유지) 또는 클립보드 붙여넣기(갤럭시 갤러리 '대상 복사'), 끌어서 이동·두 손가락 크기
   - 배경음악(반복, 페이드 인/아웃, 볼륨) + 원본 소리 볼륨 + 효과음(내장 5종·내 파일, 위치 지정)
   - 필터 전체 적용, 영화 화면비(2.39:1 / 4:5) + 시작·끝 페이드, '시네마틱 한 번에 적용'
   - ✨ AI 자동편집: 장면을 Claude(claude-opus-5-6)에 보내 순서·자르기·흔들린 장면 제외·자막·제목·필터·전환을 받아 적용, 되돌리기 가능. 설정에서 Anthropic API 키 입력 필요
   - ▶ 미리보기: 내보내기와 같은 엔진으로 960×540 저화질 영상을 빠르게 만들어 재생(전체 또는 클립 하나), 보던 장면의 클립으로 바로 이동
+  - 썸네일: 영상 장면·사진 배경 + 큰 글자·스티커, 색감 보정 → `Pictures/DualFrame/Thumb_날짜.jpg` (1280×720 / 1080×1920)
   - 저장: `Movies/DualFrame/Vlog_날짜.mp4` (16:9 1920×1080 또는 9:16 1080×1920)
 - 카메라 프레임이 3초 이상 끊기면 자동으로 다시 연결한다.
 - 폰을 세로·가로 어느 쪽으로 들어도 된다. 녹화 시작 순간의 방향으로 고정된다.
@@ -46,4 +47,4 @@ GitHub 저장소의 **Releases → `DualFrame (latest build)` → `DualFrame.apk
 | `AudioMixer`, `PcmStream` | 클립 소리·배경음악·효과음을 48kHz 스테레오로 섞어 AAC |
 | `AiEditor` | 장면 추출 → Claude Messages API(구조화 출력) → 편집안 적용 |
 | `MediaHelper`, `Ui` | 갤러리 선택·썸네일·스티커 저장, 코드 UI 도우미 |
-| `TextOverlay`, `VlogFonts` | 글자 렌더링(색·배경), 글꼴(Special Elite+송명, Courier Prime+나눔고딕코딩, Noto Sans KR, Freesentation; OFL·Apache) |
+| `TextOverlay`, `VlogFonts` | 글자 렌더링(색·배경), 글꼴(Special Elite+송명, Courier Prime+나눔고딕코딩, Noto Sans KR, Freesentation, Black Han Sans, Do Hyeon, Jua, Nanum Pen Script, Bebas Neue; OFL·Apache) |

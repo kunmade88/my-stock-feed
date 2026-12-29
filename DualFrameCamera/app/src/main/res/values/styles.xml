@@ -8,7 +8,7 @@
         <item name="android:paddingStart">12dp</item>
         <item name="android:paddingEnd">12dp</item>
         <item name="android:gravity">center</item>
-        <item name="android:background">@drawable/chip</item>
+        <item name="android:background">@drawable/chip_camera</item>
         <item name="android:textColor">#FFFFFF</item>
         <item name="android:textSize">13sp</item>
     </style>

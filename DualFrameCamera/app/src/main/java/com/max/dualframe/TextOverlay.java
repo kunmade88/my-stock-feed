@@ -20,8 +20,8 @@ final class TextOverlay {
 
     static final String[] COLOR_NAMES = {"흰색", "노랑", "검정", "핑크", "민트", "하늘", "주황"};
     static final int[] COLORS = {0xFFFFFFFF, 0xFFFFE14D, 0xFF111111, 0xFFFF8FB8, 0xFF7CF5C8, 0xFF8FD3FF, 0xFFFFA64D};
-    static final String[] STYLE_NAMES = {"그림자", "외곽선", "박스", "반투명 띠", "없음"};
-    static final int STYLE_SHADOW = 0, STYLE_OUTLINE = 1, STYLE_BOX = 2, STYLE_BAND = 3, STYLE_PLAIN = 4;
+    static final String[] STYLE_NAMES = {"그림자", "외곽선", "박스", "반투명 띠", "없음", "굵은 테두리"};
+    static final int STYLE_SHADOW = 0, STYLE_OUTLINE = 1, STYLE_BOX = 2, STYLE_BAND = 3, STYLE_PLAIN = 4, STYLE_THICK = 5;
 
     private final TextPaint paint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
     private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -31,11 +31,8 @@ final class TextOverlay {
         if (!typing) return text;
         int n = (int) Math.max(0, Math.min(text.length(), elapsedUs / TYPE_INTERVAL_US));
         String shown = text.substring(0, n);
-        boolean typingNow = n < text.length();
-        boolean cursorOn = (elapsedUs / 500_000) % 2 == 0;
-        long doneFor = elapsedUs - text.length() * TYPE_INTERVAL_US;
-        if (typingNow || (doneFor < 1_500_000 && cursorOn)) return shown + "_";
-        return shown;
+        // 커서(_)는 타이핑하는 동안만 보인다. 다 친 뒤 깜빡이며 다시 나타나지 않게 한다.
+        return n < text.length() ? shown + "_" : shown;
     }
 
     static int colorAt(int index) {
@@ -73,7 +70,7 @@ final class TextOverlay {
             left = 0;
             right = 1;
         }
-        int pad = Math.round(textSizePx * (style == STYLE_BOX || style == STYLE_BAND ? 0.45f : 0.3f));
+        int pad = Math.round(textSizePx * (style == STYLE_BOX || style == STYLE_BAND || style == STYLE_THICK ? 0.45f : 0.3f));
         int contentW = (int) Math.ceil(right - left);
         int w = contentW + pad * 2;
         int h = Math.max(1, layout.getHeight() + pad * 2);
@@ -94,6 +91,16 @@ final class TextOverlay {
             paint.setStrokeWidth(textSizePx * 0.14f);
             paint.setColor(contrast);
             layout.draw(canvas);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        if (style == STYLE_THICK) {   // 유튜브 썸네일식: 두꺼운 테두리 + 아래 그림자
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(textSizePx * 0.30f);
+            paint.setColor(contrast);
+            paint.setShadowLayer(textSizePx * 0.08f, 0f, textSizePx * 0.08f, 0x99000000);
+            layout.draw(canvas);
+            paint.clearShadowLayer();
             paint.setStyle(Paint.Style.FILL);
         }
         if (style == STYLE_SHADOW) {

@@ -148,7 +148,7 @@ final class OverlayPreviewView extends View {
         for (Project.TextItem t : clip.texts) {
             boolean visible = timeUs >= t.startUs && timeUs < clip.textEnd(t);
             if ((!visible && t != selected) || t.text == null || t.text.trim().isEmpty()) continue;
-            float size = Project.TEXT_SIZES[Math.max(0, Math.min(3, t.size))] * shortSide;
+            float size = Project.TEXT_SIZES[Math.max(0, Math.min(Project.TEXT_SIZES.length - 1, t.size))] * shortSide;
             int maxW = Math.max(1, Math.round(out.width() * 0.88f));
             String key = t.font + "|" + size + "|" + t.color + "|" + t.style + "|" + maxW + "|" + t.text;
             Bitmap b = textCache.get(key);
@@ -169,7 +169,7 @@ final class OverlayPreviewView extends View {
     }
 
     /** 내보내기와 같은 규칙: 가운데 (x, y), 화면 밖으로 나가지 않게. */
-    private static RectF place(RectF out, float x, float y, float w, float h) {
+    static RectF place(RectF out, float x, float y, float w, float h) {
         float cx = out.left + x * out.width(), cy = out.top + y * out.height();
         if (w < out.width()) cx = Math.max(out.left + w / 2, Math.min(out.right - w / 2, cx));
         if (h < out.height()) cy = Math.max(out.top + h / 2, Math.min(out.bottom - h / 2, cy));
