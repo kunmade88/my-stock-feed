@@ -66,12 +66,17 @@ public class ClipEditorActivity extends Activity {
 
         LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.BG);
-        root.addView(Ui.topBar(this, "클립 " + (index + 1) + " · " + (clip.type == Project.Clip.PHOTO ? "사진" : "영상"),
-                v -> finish(), "▶ 미리보기", v -> PreviewLauncher.start(this, project, index, 0)));
+        LinearLayout bar = Ui.topBar(this, "클립 " + (index + 1) + " · " + (clip.type == Project.Clip.PHOTO ? "사진" : "영상"),
+                v -> finish(), "▶ 재생", v -> toggleLive());
+        playToggle = (TextView) bar.getChildAt(bar.getChildCount() - 1);
+        root.addView(bar);
 
         preview = new OverlayPreviewView(this);
         int h = project.portrait ? Ui.dp(this, 320) : Math.round(getResources().getDisplayMetrics().widthPixels * 9f / 16f);
         root.addView(preview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
+        live = new LivePreview(this);
+        live.setVisibility(View.GONE);
+        root.addView(live);
         preview.setStickerSource(this::stickerBitmap);
         preview.setLook(Filters.ALL[Math.max(0, Math.min(Filters.ALL.length - 1, project.filter))]);
         preview.setListener(new OverlayPreviewView.Listener() {
@@ -88,7 +93,7 @@ public class ClipEditorActivity extends Activity {
         });
 
         int pad = Ui.dp(this, 16);
-        LinearLayout timeRow = Ui.row(this);
+        timeRow = Ui.row(this);
         timeRow.setPadding(pad, Ui.dp(this, 4), pad, 0);
         timeSeek = new SeekBar(this);
         timeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -128,12 +133,49 @@ public class ClipEditorActivity extends Activity {
         updatePreview(true);
     }
 
+    // ---------------- 실시간 재생 ----------------
+    private LivePreview live;
+    private TextView playToggle;
+    private LinearLayout timeRow;
+    private final Runnable liveRefresh = () -> {
+        if (live != null && live.getVisibility() == View.VISIBLE) live.refresh(PreviewLauncher.singleClip(project, index));
+    };
+
+    /** 편집 화면(끌어서 배치) ↔ 실시간 재생(필터·자막 효과·음악·효과음 포함) 전환. */
+    private void toggleLive() {
+        boolean on = live.getVisibility() != View.VISIBLE;
+        if (on) {
+            preview.setVisibility(View.GONE);
+            timeRow.setVisibility(View.GONE);
+            live.setVisibility(View.VISIBLE);
+            live.refresh(PreviewLauncher.singleClip(project, index));
+            live.seekTo(previewUs);
+            live.play();
+            playToggle.setText("✎ 편집");
+        } else {
+            live.pause();
+            live.setVisibility(View.GONE);
+            preview.setVisibility(View.VISIBLE);
+            timeRow.setVisibility(View.VISIBLE);
+            playToggle.setText("▶ 재생");
+            updatePreview(true);
+        }
+    }
+
+    /** 무언가 고쳤을 때: 편집 미리보기를 다시 그리고, 재생 중이면 실시간 재생에도 곧바로 반영. */
+    private void edited() {
+        preview.invalidate();
+        main.removeCallbacks(liveRefresh);
+        main.postDelayed(liveRefresh, 120);
+    }
+
     private static final int TAB_TRIM = 0, TAB_TEXT = 1, TAB_STICKER = 2, TAB_TRANSITION = 3, TAB_SFX = 4;
     private int tab = TAB_TEXT;
     private android.widget.FrameLayout tabBox;
     private LinearLayout panel;
 
     private void renderPanel() {
+        if (live != null) edited();
         String[] names = {clip.type == Project.Clip.PHOTO ? "길이" : "자르기", "글자", "스티커", "전환", "효과음"};
         tabBox.removeAllViews();
         tabBox.addView(Ui.tabs(this, names, tab, i -> {
@@ -154,10 +196,12 @@ public class ClipEditorActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (project != null) project.save(this);
+        if (live != null) live.pause();
     }
 
     @Override
     protected void onDestroy() {
+        if (live != null) live.release();
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -199,7 +243,7 @@ public class ClipEditorActivity extends Activity {
             Bitmap b = MediaHelper.decode(this, s.uri, 512);
             main.post(() -> {
                 stickerBitmaps.put(key, b);
-                preview.invalidate();
+                edited();
             });
         });
         return null;
@@ -421,7 +465,7 @@ public class ClipEditorActivity extends Activity {
                 st.scale = b[0].startsWith("arrow") || b[0].equals("underline") ? 0.35f : 0.22f;
                 st.x = 0.5f;
                 st.y = 0.5f;
-                preview.invalidate();
+                edited();
             }));
         }
         card.addView(Ui.scroll(this, builtin));
@@ -464,7 +508,7 @@ public class ClipEditorActivity extends Activity {
             public void afterTextChanged(Editable s) {
                 t.text = s.toString();
                 t.ai = false;
-                preview.invalidate();
+                edited();
             }
         });
 
@@ -482,16 +526,16 @@ public class ClipEditorActivity extends Activity {
                     t.style = st;
                     t.font = font;
                     renderPanel();
-                    preview.invalidate();
+                    edited();
                 }));
             }
             card.addView(Ui.scroll(this, presets));
             card.addView(Ui.hint(this, "화살표·동그라미 같은 표시는 '스티커' 탭에서 넣을 수 있어요."));
         }
-        TextStyleUi.addControls(this, card, TextStyleUi.of(t), true, preview::invalidate, this::renderPanel);
+        TextStyleUi.addControls(this, card, TextStyleUi.of(t), true, this::edited, this::renderPanel);
         card.addView(Ui.slider(this, "크기 조정", 230, Math.round(t.scale * 100) - 40, (v, user) -> {
             t.scale = (v + 40) / 100f;
-            preview.invalidate();
+            edited();
         }, v -> (v + 40) + "%"));
 
         card.addView(Ui.caption(this, "위치 · 효과"));
@@ -504,7 +548,7 @@ public class ClipEditorActivity extends Activity {
                 t.y = y;
                 t.x = 0.5f;
                 renderPanel();
-                preview.invalidate();
+                edited();
             }));
         }
         pos.addView(Ui.chip(this, "타자 효과", t.typing, v -> {
@@ -535,7 +579,7 @@ public class ClipEditorActivity extends Activity {
         LinearLayout card = card();
         card.addView(Ui.slider(this, "크기", 140, Math.round(s.scale * 100) - 5, (v, user) -> {
             s.scale = (v + 5) / 100f;
-            preview.invalidate();
+            edited();
         }, v -> (v + 5) + "%"));
         addTiming(card, () -> s.startUs, v -> s.startUs = v, () -> s.endUs, v -> s.endUs = v);
         LinearLayout actions = Ui.row(this);

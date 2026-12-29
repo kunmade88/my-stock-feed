@@ -229,6 +229,12 @@ final class LivePreview extends LinearLayout {
 
     // ---------------- 재생 제어 ----------------
 
+    /** 지정한 시각으로 이동(재생 상태 유지). */
+    void seekTo(long us) {
+        showAt(us);
+        updateTime();
+    }
+
     void toggle() {
         if (playing) pause();
         else play();
