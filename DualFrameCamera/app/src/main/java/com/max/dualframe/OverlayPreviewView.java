@@ -201,7 +201,7 @@ final class OverlayPreviewView extends View {
             for (Project.TextItem t : clip.texts) {
                 boolean visible = timeUs >= t.startUs && timeUs < clip.textEnd(t);
                 if (!visible && (live || t != selected)) continue;
-                float frac = Project.TEXT_SIZES[Math.max(0, Math.min(Project.TEXT_SIZES.length - 1, t.size))];
+                float frac = t.sizeFrac();
                 drawText(canvas, out, t, frac, timeUs - t.startUs, clip.textEnd(t) - timeUs, visible);
             }
         }

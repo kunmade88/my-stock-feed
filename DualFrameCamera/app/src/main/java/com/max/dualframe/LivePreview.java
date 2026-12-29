@@ -40,14 +40,19 @@ import java.util.concurrent.Executors;
 final class LivePreview extends LinearLayout {
     private static final String TAG = "LivePreview";
     private static final long TICK_MS = 33;
+    /** 숨긴 영상 슬롯도 화면 표면(Surface)이 만들어지도록 완전히 0으로 두지 않는다. */
+    private static final float HIDDEN = 0.004f;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final FrameLayout box;
     private final FrameLayout stage;
-    private final TextureView videoView;
+    private final Slot[] slots = new Slot[2];
+    private int active;                    // 지금 보이는 영상 슬롯 (다른 하나는 다음 클립을 미리 준비)
     private final ImageView photoView;
     private final View whiteCover;
+    private final Map<String, Bitmap> stickerBitmaps = new HashMap<>();
+    private long stallSince;
     private final OverlayPreviewView overlay;
     private final TextView playButton, timeLabel, emptyLabel;
     private final SeekBar seek;
@@ -56,10 +61,6 @@ final class LivePreview extends LinearLayout {
     private final Map<String, Integer> sfxIds = new HashMap<>();
 
     private Project project;
-    private MediaPlayer player;
-    private Surface surface;
-    private String loadedUri;
-    private boolean prepared;
     private MediaPlayer bgmPlayer;
     private String bgmUri;
     private boolean bgmReady;
@@ -92,8 +93,11 @@ final class LivePreview extends LinearLayout {
         stage = new FrameLayout(c);
         stage.setClipChildren(true);
         box.addView(stage, new FrameLayout.LayoutParams(10, 10, Gravity.CENTER));
-        videoView = new TextureView(c);
-        stage.addView(videoView, match());
+        for (int i = 0; i < 2; i++) {
+            slots[i] = new Slot(c);
+            stage.addView(slots[i].view, match());
+            slots[i].view.setAlpha(HIDDEN);
+        }
         photoView = new ImageView(c);
         photoView.setVisibility(GONE);
         stage.addView(photoView, match());
@@ -103,6 +107,7 @@ final class LivePreview extends LinearLayout {
         stage.addView(whiteCover, match());
         overlay = new OverlayPreviewView(c);
         overlay.setLive(true);
+        overlay.setStickerSource(this::stickerBitmap);
         stage.addView(overlay, match());
         emptyLabel = Ui.label(c, "영상·사진을 추가하면 여기서 바로 재생됩니다", 13, Ui.MUTED);
         emptyLabel.setGravity(Gravity.CENTER);
@@ -139,31 +144,6 @@ final class LivePreview extends LinearLayout {
         controls.addView(timeLabel);
         addView(controls);
 
-        videoView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            @Override
-            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
-                surface = new Surface(st);
-                if (player != null) player.setSurface(surface);
-                applyVideoTransform();
-                if (project != null && !playing) showAt(globalUs);
-            }
-
-            @Override
-            public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
-                applyVideoTransform();
-            }
-
-            @Override
-            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
-                if (player != null) player.setSurface(null);
-                if (surface != null) surface.release();
-                surface = null;
-                return true;
-            }
-
-            @Override
-            public void onSurfaceTextureUpdated(SurfaceTexture st) {}
-        });
     }
 
     private static FrameLayout.LayoutParams match() {
@@ -179,7 +159,7 @@ final class LivePreview extends LinearLayout {
         Filters.Filter f = Filters.ALL[Math.max(0, Math.min(Filters.ALL.length - 1, p.filter))];
         ColorMatrixColorFilter cf = new ColorMatrixColorFilter(LiveLook.matrix(f));
         layerPaint.setColorFilter(cf);
-        videoView.setLayerPaint(layerPaint);
+        for (Slot sl : slots) sl.view.setLayerPaint(layerPaint);
         photoView.setColorFilter(cf);
         photoView.setScaleType(p.fill ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
         overlay.setLook(f);
@@ -194,7 +174,7 @@ final class LivePreview extends LinearLayout {
             titleItem.x = 0.5f;
             titleItem.y = 0.5f;
         }
-        if (player != null) player.setVolume(p.originalVolume, p.originalVolume);
+        for (Slot sl : slots) if (sl.mp != null) sl.mp.setVolume(p.originalVolume, p.originalVolume);
         prepareBgm();
         prepareSfx();
         emptyLabel.setVisibility(p.clips.isEmpty() ? VISIBLE : GONE);
@@ -270,14 +250,13 @@ final class LivePreview extends LinearLayout {
         playing = false;
         playButton.setText("▶");
         main.removeCallbacks(tick);
-        if (player != null && prepared && player.isPlaying()) player.pause();
+        for (Slot sl : slots) sl.pause();
         if (bgmPlayer != null && bgmReady && bgmPlayer.isPlaying()) bgmPlayer.pause();
     }
 
     void release() {
         pause();
-        if (player != null) player.release();
-        player = null;
+        for (Slot sl : slots) sl.release();
         if (bgmPlayer != null) bgmPlayer.release();
         bgmPlayer = null;
         if (pool != null) pool.release();
@@ -307,75 +286,295 @@ final class LivePreview extends LinearLayout {
 
     private void enterClip(int index, long local, boolean withTransition) {
         Project.Clip c = project.clips.get(index);
+        int prev = cur;
         boolean changed = index != cur;
+        Project.Clip prevClip = prev >= 0 && prev < project.clips.size() ? project.clips.get(prev) : null;
         cur = index;
         localUs = Math.max(0, local);
+        stallSince = 0;
+        int transition = withTransition && changed ? c.transition : Project.TR_NONE;
         if (c.type == Project.Clip.VIDEO) {
-            photoView.setVisibility(GONE);
-            videoView.setVisibility(VISIBLE);
-            String u = c.uri.toString();
-            if (!u.equals(loadedUri) || player == null) {
-                loadVideo(c);
-            } else if (prepared) {
-                player.seekTo(c.trimStartUs / 1000 + localUs / 1000, MediaPlayer.SEEK_CLOSEST);
-                if (playing) player.start();
-                else if (player.isPlaying()) player.pause();
+            Slot other = slots[1 - active];
+            Slot old = slots[active];
+            if (changed && other.isReadyFor(index, c)) {
+                active = 1 - active;          // 미리 준비해 둔 슬롯으로 바로 넘긴다 → 끊김 없음
+                if (local > 50_000) other.seek(c, localUs);
+            } else {
+                old.load(index, c, localUs);
+                other = old;                  // (이름 정리: 아래에서 old는 이전 화면)
+                old = null;
             }
+            Slot now = slots[active];
+            if (playing) now.start();
+            showVideo(now, old, prevClip, transition);
         } else {
-            if (player != null && prepared && player.isPlaying()) player.pause();
-            videoView.setVisibility(INVISIBLE);
-            photoView.setVisibility(VISIBLE);
+            for (Slot sl : slots) sl.pause();
+            boolean fromPhoto = prevClip != null && prevClip.type == Project.Clip.PHOTO;
             loadPhoto(c);
             photoStartReal = SystemClock.elapsedRealtime();
             photoStartLocal = localUs;
             kenBurns(c);
+            photoView.setVisibility(VISIBLE);
+            photoView.animate().cancel();
+            if (transition != Project.TR_NONE && !fromPhoto) {
+                photoView.setAlpha(0f);
+                photoView.animate().alpha(1f).setDuration(450).start();
+            } else {
+                photoView.setAlpha(1f);
+            }
+            if (transition == Project.TR_WHITE || (transition != Project.TR_NONE && fromPhoto)) dip(transition);
         }
-        if (withTransition && changed) animateTransition(c.transition);
+        preloadNext();
         updateOverlay();
         updateTime();
     }
 
-    private void loadVideo(Project.Clip c) {
-        prepared = false;
-        loadedUri = c.uri.toString();
-        try {
-            if (player == null) {
-                player = new MediaPlayer();
-                player.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
-            } else {
-                player.reset();
-            }
-            player.setDataSource(getContext(), c.uri);
-            if (surface != null) player.setSurface(surface);
-            String uri = loadedUri;
-            player.setOnPreparedListener(mp -> {
-                if (!uri.equals(loadedUri)) return;
-                prepared = true;
-                mp.setVolume(project.originalVolume, project.originalVolume);
-                if (cur >= 0 && cur < project.clips.size()) {
-                    Project.Clip now = project.clips.get(cur);
-                    if (now.uri.toString().equals(uri)) {
-                        mp.seekTo(now.trimStartUs / 1000 + localUs / 1000, MediaPlayer.SEEK_CLOSEST);
-                        if (playing) mp.start();
-                    }
-                }
-            });
-            player.setOnErrorListener((mp, what, extra) -> {
-                Log.w(TAG, "player error " + what + "/" + extra);
-                return true;
-            });
-            player.prepareAsync();
-        } catch (Exception e) {
-            Log.w(TAG, "load video failed", e);
+    /** 다음 클립이 영상이면 쉬고 있는 슬롯에서 미리 열어 첫 장면까지 맞춰 둔다. */
+    private void preloadNext() {
+        int next = cur + 1;
+        if (next >= project.clips.size()) return;
+        Project.Clip n = project.clips.get(next);
+        if (n.type != Project.Clip.VIDEO) return;
+        Slot spare = slots[1 - active];
+        Project.Clip now = project.clips.get(cur);
+        if (now.type == Project.Clip.PHOTO) {
+            // 지금 사진이면 두 슬롯 모두 쉬는 중: 보이던 슬롯이 아닌 쪽을 쓴다
+            spare = slots[1 - active];
         }
-        measureVideo(c.uri);
+        if (!spare.isFor(next, n)) spare.load(next, n, 0);
     }
 
-    private void measureVideo(Uri uri) {
+    /** 영상 슬롯을 보이게 하고 이전 화면을 전환 효과로 치운다. */
+    private void showVideo(Slot now, Slot old, Project.Clip prevClip, int transition) {
+        boolean fromPhoto = prevClip != null && prevClip.type == Project.Clip.PHOTO;
+        now.view.animate().cancel();
+        now.view.setTranslationX(0f);
+        now.view.setScaleX(1f);
+        now.view.setScaleY(1f);
+        if (fromPhoto) {
+            now.view.setAlpha(1f);
+            if (transition != Project.TR_NONE && transition != Project.TR_WHITE) {
+                photoView.animate().alpha(0f).setDuration(450).withEndAction(() -> photoView.setVisibility(GONE)).start();
+            } else {
+                photoView.setVisibility(GONE);
+            }
+            if (old != null) old.view.setAlpha(HIDDEN);
+            if (transition == Project.TR_WHITE) dip(transition);
+            return;
+        }
+        photoView.setVisibility(GONE);
+        if (old == null) {
+            Slot spare = slots[1 - active];
+            spare.view.animate().cancel();
+            spare.view.setAlpha(HIDDEN);
+            spare.pause();
+        }
+        if (old == null || transition == Project.TR_NONE || transition == Project.TR_WHITE || transition == Project.TR_FADE) {
+            now.view.setAlpha(1f);
+            if (old != null) {
+                old.view.setAlpha(HIDDEN);
+                old.pause();
+            }
+            if (transition == Project.TR_WHITE || transition == Project.TR_FADE) dip(transition);
+            return;
+        }
+        // 디졸브·슬라이드·줌: 위에 있는 쪽을 움직여 겹쳐 보이게
+        boolean newOnTop = indexOf(now) > indexOf(old);
+        Slot top = newOnTop ? now : old;
+        Slot bottom = newOnTop ? old : now;
+        bottom.view.setAlpha(1f);
+        top.view.setAlpha(newOnTop ? HIDDEN : 1f);
+        float w = stage.getWidth();
+        android.view.ViewPropertyAnimator anim = top.view.animate().setDuration(500);
+        if (newOnTop) {
+            if (transition == Project.TR_SLIDE) top.view.setTranslationX(w);
+            if (transition == Project.TR_ZOOM) {
+                top.view.setScaleX(1.2f);
+                top.view.setScaleY(1.2f);
+            }
+            anim.alpha(1f).translationX(0f).scaleX(1f).scaleY(1f).withEndAction(() -> {
+                old.view.setAlpha(HIDDEN);
+                old.pause();
+            });
+        } else {
+            anim.alpha(HIDDEN);
+            if (transition == Project.TR_SLIDE) anim.translationX(-w);
+            if (transition == Project.TR_ZOOM) anim.scaleX(1.2f).scaleY(1.2f);
+            anim.withEndAction(() -> {
+                old.pause();
+                old.view.setTranslationX(0f);
+                old.view.setScaleX(1f);
+                old.view.setScaleY(1f);
+            });
+        }
+        anim.start();
+    }
+
+    private int indexOf(Slot s) {
+        return stage.indexOfChild(s.view);
+    }
+
+    /** 페이드(검정)·화이트: 덮개를 씌웠다 걷는다. */
+    private void dip(int transition) {
+        whiteCover.animate().cancel();
+        whiteCover.setBackgroundColor(transition == Project.TR_WHITE ? 0xFFFFFFFF : 0xFF000000);
+        whiteCover.setAlpha(1f);
+        whiteCover.animate().alpha(0f).setDuration(transition == Project.TR_WHITE ? 450 : 550).start();
+    }
+
+    /** 영상 슬롯: TextureView + MediaPlayer 한 쌍. */
+    private final class Slot {
+        final TextureView view;
+        MediaPlayer mp;
+        Surface surface;
+        String uri;
+        int clipIndex = -1;
+        long trimKey = -1;
+        boolean prepared, seeked;
+        long pendingSeekMs = -1;
+
+        Slot(Context c) {
+            view = new TextureView(c);
+            view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                    surface = new Surface(st);
+                    if (mp != null) mp.setSurface(surface);
+                    applyTransform();
+                    if (project != null && !playing && Slot.this == slots[active]) showAt(globalUs);
+                }
+
+                @Override
+                public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+                    applyTransform();
+                }
+
+                @Override
+                public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                    if (mp != null) mp.setSurface(null);
+                    if (surface != null) surface.release();
+                    surface = null;
+                    return true;
+                }
+
+                @Override
+                public void onSurfaceTextureUpdated(SurfaceTexture st) {}
+            });
+        }
+
+        boolean isFor(int index, Project.Clip c) {
+            return clipIndex == index && c.uri.toString().equals(uri) && trimKey == c.trimStartUs;
+        }
+
+        boolean isReadyFor(int index, Project.Clip c) {
+            return isFor(index, c) && prepared && seeked;
+        }
+
+        void load(int index, Project.Clip c, long local) {
+            clipIndex = index;
+            trimKey = c.trimStartUs;
+            long target = (c.trimStartUs + local) / 1000;
+            if (c.uri.toString().equals(uri) && mp != null && prepared) {
+                seekMs(target);
+                return;
+            }
+            uri = c.uri.toString();
+            prepared = false;
+            seeked = false;
+            pendingSeekMs = target;
+            try {
+                if (mp == null) {
+                    mp = new MediaPlayer();
+                    mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
+                } else {
+                    mp.reset();
+                }
+                mp.setDataSource(getContext(), c.uri);
+                if (surface != null) mp.setSurface(surface);
+                String myUri = uri;
+                mp.setOnPreparedListener(p -> {
+                    if (!myUri.equals(uri)) return;
+                    prepared = true;
+                    p.setVolume(project.originalVolume, project.originalVolume);
+                    seekMs(pendingSeekMs);
+                });
+                mp.setOnSeekCompleteListener(p -> {
+                    seeked = true;
+                    if (Slot.this == slots[active] && playing && cur == clipIndex && !p.isPlaying()) p.start();
+                });
+                mp.setOnCompletionListener(p -> {
+                    // 영상 파일이 메타데이터 길이보다 먼저 끝나는 경우(2→3번째에서 멈추던 원인) 바로 다음 클립으로
+                    int idx = clipIndex;
+                    if (Slot.this == slots[active] && playing && cur == idx) main.post(() -> advanceFrom(idx));
+                });
+                mp.setOnErrorListener((p, what, extra) -> {
+                    Log.w(TAG, "player error " + what + "/" + extra);
+                    int idx = clipIndex;
+                    if (Slot.this == slots[active] && playing && cur == idx) main.post(() -> advanceFrom(idx));
+                    return true;
+                });
+                mp.prepareAsync();
+            } catch (Exception e) {
+                Log.w(TAG, "load video failed", e);
+                prepared = false;
+            }
+            measureVideo(c.uri, this);
+        }
+
+        void seek(Project.Clip c, long local) {
+            seekMs((c.trimStartUs + local) / 1000);
+        }
+
+        private void seekMs(long ms) {
+            pendingSeekMs = ms;
+            if (mp == null || !prepared) return;
+            seeked = false;
+            mp.seekTo(Math.max(0, ms), MediaPlayer.SEEK_CLOSEST);
+        }
+
+        void start() {
+            if (mp != null && prepared && seeked && !mp.isPlaying()) mp.start();
+            // 준비 중이면 seek 완료 때 시작된다
+        }
+
+        void pause() {
+            if (mp != null && prepared && mp.isPlaying()) mp.pause();
+        }
+
+        boolean isPlaying() {
+            return mp != null && prepared && mp.isPlaying();
+        }
+
+        long positionUs() {
+            return mp == null || !prepared ? -1 : mp.getCurrentPosition() * 1000L;
+        }
+
+        void release() {
+            if (mp != null) mp.release();
+            mp = null;
+            uri = null;
+            clipIndex = -1;
+            prepared = false;
+        }
+
+        void applyTransform() {
+            if (uri == null || project == null) return;
+            int[] s = videoSizes.get(uri);
+            float vw = view.getWidth(), vh = view.getHeight();
+            if (s == null || vw <= 0 || vh <= 0) return;
+            float k = project.fill ? Math.max(vw / s[0], vh / s[1]) : Math.min(vw / s[0], vh / s[1]);
+            Matrix m = new Matrix();
+            m.setScale(s[0] * k / vw, s[1] * k / vh, vw / 2f, vh / 2f);
+            view.setTransform(m);
+            view.invalidate();
+        }
+    }
+
+    private void measureVideo(Uri uri, Slot slot) {
         String key = uri.toString();
         if (videoSizes.containsKey(key)) {
-            applyVideoTransform();
+            slot.applyTransform();
             return;
         }
         worker.execute(() -> {
@@ -398,22 +597,27 @@ final class LivePreview extends LinearLayout {
             int[] s = size;
             main.post(() -> {
                 videoSizes.put(key, s);
-                applyVideoTransform();
+                for (Slot sl : slots) sl.applyTransform();
             });
         });
     }
 
-    /** TextureView는 영상을 뷰 크기로 늘려 그리므로, 꽉 채우기/여백 맞추기 비율로 되돌린다. */
     private void applyVideoTransform() {
-        if (loadedUri == null || project == null) return;
-        int[] s = videoSizes.get(loadedUri);
-        float vw = videoView.getWidth(), vh = videoView.getHeight();
-        if (s == null || vw <= 0 || vh <= 0) return;
-        float k = project.fill ? Math.max(vw / s[0], vh / s[1]) : Math.min(vw / s[0], vh / s[1]);
-        Matrix m = new Matrix();
-        m.setScale(s[0] * k / vw, s[1] * k / vh, vw / 2f, vh / 2f);
-        videoView.setTransform(m);
-        videoView.invalidate();
+        for (Slot sl : slots) sl.applyTransform();
+    }
+
+    private Bitmap stickerBitmap(Project.Sticker s) {
+        String key = s.uri.toString();
+        if (stickerBitmaps.containsKey(key)) return stickerBitmaps.get(key);
+        stickerBitmaps.put(key, null);
+        worker.execute(() -> {
+            Bitmap b = MediaHelper.decode(getContext(), s.uri, 512);
+            main.post(() -> {
+                stickerBitmaps.put(key, b);
+                overlay.invalidate();
+            });
+        });
+        return null;
     }
 
     private void loadPhoto(Project.Clip c) {
@@ -435,37 +639,6 @@ final class LivePreview extends LinearLayout {
         photoView.setScaleY(k);
     }
 
-    private void animateTransition(int t) {
-        View content = videoView.getVisibility() == VISIBLE ? videoView : photoView;
-        content.animate().cancel();
-        if (t == Project.TR_NONE) {
-            content.setAlpha(1f);
-            return;
-        }
-        if (t == Project.TR_WHITE) {
-            whiteCover.setAlpha(1f);
-            whiteCover.animate().alpha(0f).setDuration(450).start();
-            return;
-        }
-        content.setAlpha(0f);
-        content.setTranslationX(t == Project.TR_SLIDE ? stage.getWidth() * 0.3f : 0f);
-        float sc = t == Project.TR_ZOOM ? 1.15f : content.getScaleX();
-        if (t == Project.TR_ZOOM) {
-            content.setScaleX(sc);
-            content.setScaleY(sc);
-        }
-        content.animate().alpha(1f).translationX(0f).setDuration(t == Project.TR_FADE ? 500 : 400)
-                .withEndAction(() -> {
-                    if (content == videoView) {
-                        videoView.setScaleX(1f);
-                        videoView.setScaleY(1f);
-                    }
-                }).start();
-        if (t == Project.TR_ZOOM && content == videoView) {
-            content.animate().scaleX(1f).scaleY(1f);
-        }
-    }
-
     // ---------------- 매 프레임 ----------------
 
     private void step() {
@@ -473,28 +646,55 @@ final class LivePreview extends LinearLayout {
         Project.Clip c = project.clips.get(cur);
         long prevGlobal = globalUs;
         if (c.type == Project.Clip.VIDEO) {
-            if (prepared && player.isPlaying()) {
-                localUs = player.getCurrentPosition() * 1000L - c.trimStartUs;
+            Slot sl = slots[active];
+            if (sl.isPlaying()) {
+                localUs = sl.positionUs() - c.trimStartUs;
+                stallSince = 0;
+            } else if (sl.prepared && sl.seeked) {
+                // 준비가 끝났는데 재생이 안 되는 상태가 0.4초 넘게 이어지면 끝난 것으로 본다(멈춤 방지)
+                long now = SystemClock.elapsedRealtime();
+                if (stallSince == 0) {
+                    stallSince = now;
+                    sl.start();
+                } else if (now - stallSince > 400) {
+                    advance();
+                    return;
+                }
             }
         } else {
             localUs = photoStartLocal + (SystemClock.elapsedRealtime() - photoStartReal) * 1000L;
             kenBurns(c);
         }
-        if (localUs >= c.durationUs() - 20_000) {
-            int next = cur + 1;
-            if (next >= project.clips.size()) {
-                globalUs = project.totalUs();
-                pause();
-                updateOverlay();
-                updateTime();
-                return;
-            }
-            enterClip(next, 0, true);
+        if (localUs >= c.durationUs() - 30_000) {
+            advance();
+            return;
         }
         globalUs = project.clipStartUs(cur) + Math.max(0, localUs);
         playSfx(prevGlobal, globalUs);
         updateOverlay();
         updateTime();
+    }
+
+    /** idx번째 클립이 끝났을 때만 넘어간다(완료 알림과 매 프레임 검사가 겹쳐 두 칸 건너뛰지 않게). */
+    private void advanceFrom(int idx) {
+        if (cur == idx) advance();
+    }
+
+    /** 다음 클립으로. 마지막이면 멈춘다. */
+    private void advance() {
+        if (!playing || project == null) return;
+        long prevGlobal = globalUs;
+        int next = cur + 1;
+        if (next >= project.clips.size()) {
+            globalUs = project.totalUs();
+            pause();
+            updateOverlay();
+            updateTime();
+            return;
+        }
+        enterClip(next, 0, true);
+        globalUs = project.clipStartUs(cur);
+        playSfx(prevGlobal, globalUs + 1);
     }
 
     private void updateOverlay() {

@@ -328,6 +328,10 @@ public class ThumbnailActivity extends Activity {
         });
         card.addView(edit);
         TextStyleUi.addControls(this, card, TextStyleUi.of(t), true, preview::invalidate, this::render);
+        card.addView(Ui.slider(this, "크기 조정", 230, Math.round(t.scale * 100) - 40, (v, user) -> {
+            t.scale = (v + 40) / 100f;
+            preview.invalidate();
+        }, v -> (v + 40) + "%"));
         LinearLayout actions = Ui.row(this);
         actions.addView(Ui.chip(this, "삭제", false, v -> {
             thumb.texts.remove(t);
@@ -355,6 +359,15 @@ public class ThumbnailActivity extends Activity {
         })));
         card.addView(Ui.scroll(this, add));
         card.addView(Ui.hint(this, "갤러리에서 인물·음식을 길게 눌러 '복사'해 붙여넣으면, 배경 없는 인물을 크게 얹은 썸네일을 만들 수 있어요."));
+        LinearLayout builtin = Ui.row(this);
+        for (String[] b : BuiltinStickers.ALL) {
+            builtin.addView(Ui.chip(this, b[1], false, v -> {
+                addSticker(BuiltinStickers.uri(b[0]));
+                thumb.stickers.get(thumb.stickers.size() - 1).scale = 0.3f;
+                preview.invalidate();
+            }));
+        }
+        card.addView(Ui.scroll(this, builtin));
         for (int i = 0; i < thumb.stickers.size(); i++) {
             Project.Sticker s = thumb.stickers.get(i);
             if (s != selected) continue;
@@ -491,7 +504,7 @@ public class ThumbnailActivity extends Activity {
         TextOverlay overlay = new TextOverlay();
         for (Project.TextItem t : c.texts) {
             if (t.text == null || t.text.trim().isEmpty()) continue;
-            float size = Project.TEXT_SIZES[Math.max(0, Math.min(Project.TEXT_SIZES.length - 1, t.size))] * shortSide;
+            float size = t.sizeFrac() * shortSide;
             Typeface tf = VlogFonts.get(getAssets(), t.font);
             Bitmap b = overlay.render(t.text.trim(), tf, size, Math.round(w * 0.88f), t.color, t.style);
             if (b == null) continue;

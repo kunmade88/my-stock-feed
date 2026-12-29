@@ -164,6 +164,7 @@ final class MediaHelper {
     }
 
     static Bitmap decode(Context c, Uri uri, int maxSide) {
+        if (BuiltinStickers.is(uri)) return BuiltinStickers.render(uri, maxSide);
         try {
             return ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.getContentResolver(), uri),
                     (decoder, info, source) -> {

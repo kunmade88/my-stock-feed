@@ -495,7 +495,7 @@ final class VlogExporter implements Runnable {
         for (Project.TextItem ti : clip.texts) {
             long end = clip.textEnd(ti);
             if (t < ti.startUs || t >= end || ti.text == null || ti.text.trim().isEmpty()) continue;
-            drawText(ti, Project.TEXT_SIZES[Math.max(0, Math.min(Project.TEXT_SIZES.length - 1, ti.size))], t - ti.startUs, end - t);
+            drawText(ti, ti.sizeFrac(), t - ti.startUs, end - t);
         }
         GLES20.glDisable(GLES20.GL_BLEND);
 
@@ -614,6 +614,7 @@ final class VlogExporter implements Runnable {
     }
 
     private Bitmap loadBitmap(Uri uri, int maxSide) {
+        if (BuiltinStickers.is(uri)) return BuiltinStickers.render(uri, maxSide);
         try {
             ImageDecoder.Source src = ImageDecoder.createSource(context.getContentResolver(), uri);
             return ImageDecoder.decodeBitmap(src, (decoder, info, source) -> {

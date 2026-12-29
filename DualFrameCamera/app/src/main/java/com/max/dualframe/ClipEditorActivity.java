@@ -269,23 +269,60 @@ public class ClipEditorActivity extends Activity {
 
     // ---------------- 글자 / 스티커 목록 ----------------
 
-    private void addText() {
+    /**
+     * 자막: 직전 자막의 모양·위치를 이어받고, 직전 자막이 사라지는 시각에 나타나게 자동으로 맞춘다.
+     * (직전 자막이 '끝까지'였다면 지금 미리보기 위치, 없으면 2.5초 뒤에 사라지게 바꾼다.)
+     */
+    private void addCaption() {
         Project.TextItem t = new Project.TextItem();
-        // 직전 글자의 모양을 이어받으면 여러 줄 자막을 빨리 넣을 수 있다.
-        Project.TextItem last = clip.texts.isEmpty() ? null : clip.texts.get(clip.texts.size() - 1);
+        Project.TextItem last = null;
+        for (Project.TextItem x : clip.texts) {
+            if (x.kind != 0) continue;
+            if (last == null || x.startUs >= last.startUs) last = x;
+        }
+        long d = clip.durationUs();
+        t.text = "";
+        t.kind = 0;
         if (last != null) {
             t.font = last.font;
             t.size = last.size;
+            t.scale = last.scale;
             t.color = last.color;
             t.style = last.style;
             t.typing = last.typing;
+            t.x = last.x;
+            t.y = last.y;
+            if (last.endUs < 0) {
+                long end = previewUs > last.startUs + 500_000 ? previewUs : last.startUs + 2_500_000;
+                last.endUs = Math.min(end, Math.max(last.startUs + 300_000, d - 300_000));
+            }
+            t.startUs = Math.min(last.endUs, Math.max(0, d - 300_000));
+        } else {
+            t.startUs = Math.min(previewUs, Math.max(0, d - 500_000));
+            t.y = 0.85f;
         }
+        clip.texts.add(t);
+        previewUs = Math.min(t.startUs + 100_000, d - 1);
+        timeSeek.setProgress((int) (previewUs / STEP_US));
+        select(t);
+        updatePreview(true);
+    }
+
+    /** 설명 글: 영상 속 무언가를 소개하는 메모(기본 포스트잇 + 손글씨). */
+    private void addNote() {
+        Project.TextItem t = new Project.TextItem();
+        t.kind = 1;
         t.text = "";
+        t.font = 9;
+        t.size = 1;
+        t.color = 0;
+        t.style = TextOverlay.STYLE_POSTIT;
+        t.typing = false;
+        t.x = 0.3f;
+        t.y = 0.3f;
         t.startUs = Math.min(previewUs, Math.max(0, clip.durationUs() - 500_000));
-        t.y = clip.texts.isEmpty() ? 0.85f : Math.max(0.1f, (last != null ? last.y : 0.85f) - 0.12f);
         clip.texts.add(t);
         select(t);
-        renderPanel();
     }
 
     private void pasteSticker() {
@@ -350,19 +387,19 @@ public class ClipEditorActivity extends Activity {
 
     private void renderTexts() {
         LinearLayout list = Ui.row(this);
-        TextView add = Ui.addChip(this, "＋ 글자 추가", v -> addText());
-        list.addView(add);
+        list.addView(Ui.addChip(this, "＋ 자막", v -> addCaption()));
+        list.addView(Ui.addChip(this, "＋ 설명 글", v -> addNote()));
         for (int i = 0; i < clip.texts.size(); i++) {
             Project.TextItem t = clip.texts.get(i);
             String name = t.text == null || t.text.trim().isEmpty() ? "빈 글자" : t.text.trim().replace('\n', ' ');
             if (name.length() > 8) name = name.substring(0, 8) + "…";
-            list.addView(Ui.chip(this, name, t == selected, v -> select(t)));
+            list.addView(Ui.chip(this, (t.kind == 1 ? "📝 " : "💬 ") + name, t == selected, v -> select(t)));
         }
         panel.addView(Ui.scroll(this, list));
         if (selected instanceof Project.TextItem && clip.texts.contains(selected)) {
             renderTextEditor((Project.TextItem) selected);
         } else {
-            panel.addView(Ui.hint(this, clip.texts.isEmpty() ? "글자를 추가하면 미리보기에 나타납니다. 손가락으로 끌어 위치를 옮기세요."
+            panel.addView(Ui.hint(this, clip.texts.isEmpty() ? "'자막'은 아래쪽에 차례로 나오는 글(다음 자막은 앞 자막이 사라질 때 자동으로 나타남), '설명 글'은 영상 속 무언가를 소개하는 메모입니다. 손가락으로 끌어 옮기세요."
                     : "고칠 글자를 위에서 고르거나 미리보기에서 누르세요."));
         }
     }
@@ -375,6 +412,19 @@ public class ClipEditorActivity extends Activity {
         add.addView(Ui.addChip(this, "＋ 클립보드 붙여넣기", v -> pasteSticker()));
         card.addView(Ui.scroll(this, add));
         card.addView(Ui.hint(this, "갤럭시 갤러리에서 사진 속 대상을 길게 눌러 '복사' → 여기서 '붙여넣기'하면 배경 없는 스티커가 됩니다."));
+        card.addView(Ui.caption(this, "기본 스티커 (화살표·표시)"));
+        LinearLayout builtin = Ui.row(this);
+        for (String[] b : BuiltinStickers.ALL) {
+            builtin.addView(Ui.chip(this, b[1], false, v -> {
+                addSticker(BuiltinStickers.uri(b[0]));
+                Project.Sticker st = clip.stickers.get(clip.stickers.size() - 1);
+                st.scale = b[0].startsWith("arrow") || b[0].equals("underline") ? 0.35f : 0.22f;
+                st.x = 0.5f;
+                st.y = 0.5f;
+                preview.invalidate();
+            }));
+        }
+        card.addView(Ui.scroll(this, builtin));
         if (!clip.stickers.isEmpty()) {
             LinearLayout list = Ui.row(this);
             for (int i = 0; i < clip.stickers.size(); i++) {
@@ -420,7 +470,29 @@ public class ClipEditorActivity extends Activity {
 
         card.addView(edit);
 
+        if (t.kind == 1) {
+            card.addView(Ui.caption(this, "모양"));
+            LinearLayout presets = Ui.row(this);
+            Object[][] looks = {{"포스트잇", TextOverlay.STYLE_POSTIT, 9}, {"말풍선", TextOverlay.STYLE_BUBBLE, 8},
+                    {"연필 글씨", TextOverlay.STYLE_PENCIL, 9}, {"박스", TextOverlay.STYLE_BOX, 7},
+                    {"테두리", TextOverlay.STYLE_THICK, 6}};
+            for (Object[] l : looks) {
+                int st = (Integer) l[1], font = (Integer) l[2];
+                presets.addView(Ui.chip(this, (String) l[0], t.style == st, v -> {
+                    t.style = st;
+                    t.font = font;
+                    renderPanel();
+                    preview.invalidate();
+                }));
+            }
+            card.addView(Ui.scroll(this, presets));
+            card.addView(Ui.hint(this, "화살표·동그라미 같은 표시는 '스티커' 탭에서 넣을 수 있어요."));
+        }
         TextStyleUi.addControls(this, card, TextStyleUi.of(t), true, preview::invalidate, this::renderPanel);
+        card.addView(Ui.slider(this, "크기 조정", 230, Math.round(t.scale * 100) - 40, (v, user) -> {
+            t.scale = (v + 40) / 100f;
+            preview.invalidate();
+        }, v -> (v + 40) + "%"));
 
         card.addView(Ui.caption(this, "위치 · 효과"));
         LinearLayout pos = Ui.row(this);

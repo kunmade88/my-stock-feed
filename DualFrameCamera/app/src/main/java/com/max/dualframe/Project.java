@@ -38,11 +38,19 @@ final class Project {
         float x = 0.5f, y = 0.85f;
         boolean typing = true;
         boolean ai;               // AI 자동편집이 넣은 자막(다시 돌리면 교체)
+        int kind;                 // 0 자막, 1 설명 글(포스트잇·말풍선 등)
+        float scale = 1f;         // 크기 세밀 조정(배율)
+
+        /** 결과 화면 짧은 변 대비 글자 크기. */
+        float sizeFrac() {
+            return TEXT_SIZES[Math.max(0, Math.min(TEXT_SIZES.length - 1, size))] * Math.max(0.3f, Math.min(3f, scale));
+        }
 
         TextItem copy() {
             TextItem t = new TextItem();
             t.text = text; t.startUs = startUs; t.endUs = endUs; t.font = font; t.size = size;
             t.color = color; t.style = style; t.x = x; t.y = y; t.typing = typing; t.ai = ai;
+            t.kind = kind; t.scale = scale;
             return t;
         }
     }
@@ -231,7 +239,8 @@ final class Project {
         for (TextItem t : c.texts) {
             ta.put(new JSONObject().put("text", t.text).put("start", t.startUs).put("end", t.endUs)
                     .put("font", t.font).put("size", t.size).put("color", t.color).put("style", t.style)
-                    .put("x", t.x).put("y", t.y).put("typing", t.typing).put("ai", t.ai));
+                    .put("x", t.x).put("y", t.y).put("typing", t.typing).put("ai", t.ai)
+                    .put("kind", t.kind).put("scale", t.scale));
         }
         co.put("texts", ta);
         JSONArray st = new JSONArray();
@@ -269,6 +278,8 @@ final class Project {
             t.y = (float) to.optDouble("y", 0.85);
             t.typing = to.optBoolean("typing", true);
             t.ai = to.optBoolean("ai");
+            t.kind = to.optInt("kind");
+            t.scale = (float) to.optDouble("scale", 1.0);
             c.texts.add(t);
         }
         JSONArray st = co.optJSONArray("stickers");
