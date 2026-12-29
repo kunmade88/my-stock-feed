@@ -293,6 +293,8 @@ final class LivePreview extends LinearLayout {
         localUs = Math.max(0, local);
         stallSince = 0;
         int transition = withTransition && changed ? c.transition : Project.TR_NONE;
+        main.removeCallbacks(preloadTask);
+        settle(prevClip != null && prevClip.type == Project.Clip.VIDEO);
         if (c.type == Project.Clip.VIDEO) {
             Slot other = slots[1 - active];
             Slot old = slots[active];
@@ -318,15 +320,40 @@ final class LivePreview extends LinearLayout {
             photoView.animate().cancel();
             if (transition != Project.TR_NONE && !fromPhoto) {
                 photoView.setAlpha(0f);
-                photoView.animate().alpha(1f).setDuration(450).start();
+                photoView.animate().alpha(1f).setDuration(TRANSITION_MS).start();
             } else {
                 photoView.setAlpha(1f);
             }
             if (transition == Project.TR_WHITE || (transition != Project.TR_NONE && fromPhoto)) dip(transition);
         }
-        preloadNext();
+        // 전환이 끝난 뒤에 다음 클립을 준비한다(전환 중인 이전 화면을 재사용하면 깜빡임·끊김이 생김)
+        main.postDelayed(preloadTask, transition == Project.TR_NONE ? 0 : TRANSITION_MS + 80);
         updateOverlay();
         updateTime();
+    }
+
+    private static final long TRANSITION_MS = 400;
+    private final Runnable preloadTask = this::preloadNext;
+
+    /** 진행 중인 전환을 끝내고, 보이는 영상은 지금 슬롯 하나만 남긴다(다른 영상이 겹쳐 보이지 않게). */
+    private void settle(boolean activeVisible) {
+        slots[active].view.setAlpha(activeVisible ? 1f : HIDDEN);
+        for (int i = 0; i < 2; i++) {
+            Slot sl = slots[i];
+            if (i == active) {
+                sl.view.animate().cancel();
+                sl.view.setAlpha(activeVisible ? 1f : HIDDEN);
+            } else {
+                sl.view.animate().cancel();
+            }
+            sl.view.setTranslationX(0f);
+            sl.view.setScaleX(1f);
+            sl.view.setScaleY(1f);
+            if (i != active) {
+                sl.view.setAlpha(HIDDEN);
+                sl.pause();
+            }
+        }
     }
 
     /** 다음 클립이 영상이면 쉬고 있는 슬롯에서 미리 열어 첫 장면까지 맞춰 둔다. */
@@ -354,7 +381,7 @@ final class LivePreview extends LinearLayout {
         if (fromPhoto) {
             now.view.setAlpha(1f);
             if (transition != Project.TR_NONE && transition != Project.TR_WHITE) {
-                photoView.animate().alpha(0f).setDuration(450).withEndAction(() -> photoView.setVisibility(GONE)).start();
+                photoView.animate().alpha(0f).setDuration(TRANSITION_MS).withEndAction(() -> photoView.setVisibility(GONE)).start();
             } else {
                 photoView.setVisibility(GONE);
             }
@@ -378,14 +405,15 @@ final class LivePreview extends LinearLayout {
             if (transition == Project.TR_WHITE || transition == Project.TR_FADE) dip(transition);
             return;
         }
-        // 디졸브·슬라이드·줌: 위에 있는 쪽을 움직여 겹쳐 보이게
+        // 디졸브·슬라이드·줌: 내보내기처럼 이전 장면은 마지막 화면에서 멈추고(소리도 멈춤) 새 장면이 덮는다
+        old.pause();
         boolean newOnTop = indexOf(now) > indexOf(old);
         Slot top = newOnTop ? now : old;
         Slot bottom = newOnTop ? old : now;
         bottom.view.setAlpha(1f);
         top.view.setAlpha(newOnTop ? HIDDEN : 1f);
         float w = stage.getWidth();
-        android.view.ViewPropertyAnimator anim = top.view.animate().setDuration(500);
+        android.view.ViewPropertyAnimator anim = top.view.animate().setDuration(TRANSITION_MS);
         if (newOnTop) {
             if (transition == Project.TR_SLIDE) top.view.setTranslationX(w);
             if (transition == Project.TR_ZOOM) {
