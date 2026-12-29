@@ -506,7 +506,8 @@ public class ThumbnailActivity extends Activity {
             if (t.text == null || t.text.trim().isEmpty()) continue;
             float size = t.sizeFrac() * shortSide;
             Typeface tf = VlogFonts.get(getAssets(), t.font);
-            Bitmap b = overlay.render(t.text.trim(), tf, size, Math.round(w * 0.88f), t.color, t.style);
+            Bitmap b = overlay.render(t.text.trim(), tf, size, Math.round(w * 0.88f), t.color, t.style,
+                    VlogFonts.pencil(t.font));
             if (b == null) continue;
             canvas.drawBitmap(b, null, OverlayPreviewView.place(area, t.x, t.y, b.getWidth(), b.getHeight()), paint);
         }

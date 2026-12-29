@@ -474,11 +474,11 @@ public class ClipEditorActivity extends Activity {
             card.addView(Ui.caption(this, "모양"));
             LinearLayout presets = Ui.row(this);
             Object[][] looks = {{"포스트잇", TextOverlay.STYLE_POSTIT, 9}, {"말풍선", TextOverlay.STYLE_BUBBLE, 8},
-                    {"연필 글씨", TextOverlay.STYLE_PENCIL, 9}, {"박스", TextOverlay.STYLE_BOX, 7},
+                    {"연필 메모", TextOverlay.STYLE_POSTIT, VlogFonts.PENCIL}, {"박스", TextOverlay.STYLE_BOX, 7},
                     {"테두리", TextOverlay.STYLE_THICK, 6}};
             for (Object[] l : looks) {
                 int st = (Integer) l[1], font = (Integer) l[2];
-                presets.addView(Ui.chip(this, (String) l[0], t.style == st, v -> {
+                presets.addView(Ui.chip(this, (String) l[0], t.style == st && t.font == font, v -> {
                     t.style = st;
                     t.font = font;
                     renderPanel();

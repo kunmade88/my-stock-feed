@@ -80,7 +80,7 @@ final class TextStyleUi {
 
         card.addView(Ui.caption(a, "꾸미기"));
         LinearLayout styles = Ui.row(a);
-        for (int i = 0; i < TextOverlay.STYLE_NAMES.length; i++) {
+        for (int i : TextOverlay.STYLE_MENU) {
             int st = i;
             styles.addView(Ui.chip(a, TextOverlay.STYLE_NAMES[i], t.style() == i, v -> {
                 t.style(st);

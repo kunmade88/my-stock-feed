@@ -279,6 +279,10 @@ final class Project {
             t.typing = to.optBoolean("typing", true);
             t.ai = to.optBoolean("ai");
             t.kind = to.optInt("kind");
+            if (t.style == TextOverlay.STYLE_PENCIL) {   // 옛 '연필' 꾸미기 → 연필 글꼴
+                t.style = TextOverlay.STYLE_SHADOW;
+                t.font = VlogFonts.PENCIL;
+            }
             t.scale = (float) to.optDouble("scale", 1.0);
             c.texts.add(t);
         }

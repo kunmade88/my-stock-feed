@@ -228,7 +228,8 @@ final class OverlayPreviewView extends View {
         String key = t.font + "|" + size + "|" + t.color + "|" + t.style + "|" + maxW + "|" + text;
         Bitmap b = textCache.get(key);
         if (b == null) {
-            b = textOverlay.render(text, VlogFonts.get(getContext().getAssets(), t.font), size, maxW, t.color, t.style);
+            b = textOverlay.render(text, VlogFonts.get(getContext().getAssets(), t.font), size, maxW, t.color, t.style,
+                    VlogFonts.pencil(t.font));
             if (b == null) return;
             textCache.put(key, b);
         }

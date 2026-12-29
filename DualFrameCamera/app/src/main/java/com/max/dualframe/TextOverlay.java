@@ -21,7 +21,9 @@ final class TextOverlay {
     static final String[] COLOR_NAMES = {"흰색", "노랑", "검정", "핑크", "민트", "하늘", "주황"};
     static final int[] COLORS = {0xFFFFFFFF, 0xFFFFE14D, 0xFF111111, 0xFFFF8FB8, 0xFF7CF5C8, 0xFF8FD3FF, 0xFFFFA64D};
     static final String[] STYLE_NAMES = {"그림자", "외곽선", "박스", "반투명 띠", "없음", "굵은 테두리",
-            "연필", "포스트잇", "말풍선"};
+            "(연필)", "포스트잇", "말풍선"};
+    /** 꾸미기 메뉴에 보이는 순서. 6(옛 '연필' 꾸미기)은 '연필' 글꼴로 옮겨 숨긴다. */
+    static final int[] STYLE_MENU = {0, 1, 2, 3, 5, 7, 8, 4};
     static final int STYLE_SHADOW = 0, STYLE_OUTLINE = 1, STYLE_BOX = 2, STYLE_BAND = 3, STYLE_PLAIN = 4, STYLE_THICK = 5,
             STYLE_PENCIL = 6, STYLE_POSTIT = 7, STYLE_BUBBLE = 8;
 
@@ -51,7 +53,17 @@ final class TextOverlay {
      * @return 글자를 담은 투명 배경 비트맵(빈 문자열이면 null)
      */
     Bitmap render(String text, Typeface typeface, float textSizePx, int maxWidthPx, int colorIndex, int style) {
+        return render(text, typeface, textSizePx, maxWidthPx, colorIndex, style, false);
+    }
+
+    /** @param pencilTexture 글자에 연필 결 질감(연필 글꼴) */
+    Bitmap render(String text, Typeface typeface, float textSizePx, int maxWidthPx, int colorIndex, int style,
+                  boolean pencilTexture) {
         if (text == null || text.isEmpty()) return null;
+        if (style == STYLE_PENCIL) {   // 예전 프로젝트 호환
+            style = STYLE_SHADOW;
+            pencilTexture = true;
+        }
         int color = colorAt(colorIndex);
         int contrast = contrastFor(color);
         boolean paper = style == STYLE_POSTIT || style == STYLE_BUBBLE;
@@ -149,9 +161,11 @@ final class TextOverlay {
             paint.setShadowLayer(textSizePx * 0.12f, 0f, textSizePx * 0.05f,
                     contrast == 0xFF000000 ? 0xCC000000 : 0xCCFFFFFF);
         }
-        if (style == STYLE_PENCIL) {
+        if (pencilTexture) {
+            paint.clearShadowLayer();
             canvas.restore();
-            drawPencil(canvas, layout, textLeft, (h - layout.getHeight()) / 2f, w, h, color, contrast, textSizePx, text);
+            drawPencil(canvas, layout, textLeft, (h - layout.getHeight()) / 2f, w, h, color, contrast, textSizePx, text,
+                    !paper && style != STYLE_BOX && style != STYLE_BAND);
             return bmp;
         }
         paint.setColor(color);
@@ -166,7 +180,7 @@ final class TextOverlay {
      * 살짝 어긋난 두 번째 획을 옅게 겹쳐 손으로 쓴 느낌을 낸다. (같은 글자는 항상 같은 질감)
      */
     private void drawPencil(Canvas dst, StaticLayout layout, float tx, float ty, int w, int h, int color, int contrast,
-                            float size, String text) {
+                            float size, String text, boolean halo) {
         Bitmap ink = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(ink);
         c.translate(tx, ty);
@@ -197,10 +211,12 @@ final class TextOverlay {
             c.drawCircle(rnd.nextFloat() * w, rnd.nextFloat() * h, size * 0.012f + rnd.nextFloat() * size * 0.02f, erase);
         }
         // 영상 위에서도 읽히도록 아주 옅은 반대색 번짐을 깐다.
-        Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        glow.setColor((contrast & 0x00FFFFFF) | 0x55000000);
-        glow.setMaskFilter(new android.graphics.BlurMaskFilter(size * 0.12f, android.graphics.BlurMaskFilter.Blur.NORMAL));
-        dst.drawBitmap(ink.extractAlpha(), 0, 0, glow);
+        if (halo) {
+            Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            glow.setColor((contrast & 0x00FFFFFF) | 0x55000000);
+            glow.setMaskFilter(new android.graphics.BlurMaskFilter(size * 0.12f, android.graphics.BlurMaskFilter.Blur.NORMAL));
+            dst.drawBitmap(ink.extractAlpha(), 0, 0, glow);
+        }
         dst.drawBitmap(ink, 0, 0, null);
         ink.recycle();
     }

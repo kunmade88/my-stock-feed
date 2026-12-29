@@ -12,12 +12,18 @@ import android.util.Log;
  */
 final class VlogFonts {
     static final String[] NAMES = {"타자기", "타자기 깔끔", "노토 산스", "노토 산스 굵게", "프리젠테이션", "프리젠테이션 굵게",
-            "검은고딕", "도현", "주아", "손글씨", "BEBAS 제목"};
+            "검은고딕", "도현", "주아", "손글씨", "BEBAS 제목", "연필"};
+    /** 연필 글꼴: 글꼴 모양(개구체)에 연필 결 질감을 함께 입힌다. */
+    static final int PENCIL = 11;
     /** 유튜브 제목·썸네일에 많이 쓰는 글꼴부터 보여 줄 순서. */
-    static final int[] ORDER = {6, 7, 8, 10, 4, 5, 2, 3, 9, 0, 1};
+    static final int[] ORDER = {6, 7, 8, 10, 4, 5, 2, 3, 9, 11, 0, 1};
     private static final Typeface[] cache = new Typeface[NAMES.length];
 
     private VlogFonts() {}
+
+    static boolean pencil(int font) {
+        return font == PENCIL;
+    }
 
     static int count() {
         return NAMES.length;
@@ -56,6 +62,9 @@ final class VlogFonts {
                     break;
                 case 9:
                     tf = single(new Font.Builder(assets, "fonts/NanumPenScript-Regular.ttf").build());
+                    break;
+                case 11:
+                    tf = single(new Font.Builder(assets, "fonts/Gaegu-Regular.ttf").build());
                     break;
                 case 10:   // 영문은 Bebas Neue, 한글은 검은고딕
                     tf = pair(assets, "fonts/BebasNeue-Regular.ttf", "fonts/BlackHanSans-Regular.ttf");

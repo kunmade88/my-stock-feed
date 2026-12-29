@@ -570,7 +570,7 @@ final class VlogExporter implements Runnable {
         int[] tex = textCache.get(key);
         if (tex == null) {
             Bitmap bmp = textOverlay.render(shown, VlogFonts.get(context.getAssets(), ti.font), sizePx, maxW,
-                    ti.color, ti.style);
+                    ti.color, ti.style, VlogFonts.pencil(ti.font));
             if (bmp == null) return;
             tex = new int[]{uploadTexture(bmp), bmp.getWidth(), bmp.getHeight()};
             bmp.recycle();
