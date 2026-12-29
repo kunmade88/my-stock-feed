@@ -73,6 +73,7 @@ public class ClipEditorActivity extends Activity {
         int h = project.portrait ? Ui.dp(this, 320) : Math.round(getResources().getDisplayMetrics().widthPixels * 9f / 16f);
         root.addView(preview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
         preview.setStickerSource(this::stickerBitmap);
+        preview.setLook(Filters.ALL[Math.max(0, Math.min(Filters.ALL.length - 1, project.filter))]);
         preview.setListener(new OverlayPreviewView.Listener() {
             @Override
             public void onSelected(Object item) {

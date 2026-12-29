@@ -30,7 +30,7 @@ final class OverlayPreviewView extends View {
     private final LinkedHashMap<String, Bitmap> textCache = new LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) {
-            return size() > 16;
+            return size() > 64;
         }
     };
     private final Map<Object, RectF> hitRects = new HashMap<>();
@@ -105,21 +105,65 @@ final class OverlayPreviewView extends View {
         return new RectF(l, t, l + rw, t + rh);
     }
 
+    // ---- 실시간 재생(LivePreview)용 ----
+    private boolean live;                 // true: 배경 투명, 시간에 따라 글자 효과, 터치 없음
+    private Project.TextItem title;       // 재생 중 제목(처음 4초)
+    private long titleUs;
+    private float vignette;
+    private android.graphics.ColorFilter frameFilter;
+    private float coverAlpha;             // 시네마 페이드 등 검은 덮개
+    private static final long FADE_US = 200_000;
+
+    void setLive(boolean v) {
+        live = v;
+    }
+
+    void setTitle(Project.TextItem t, long us) {
+        title = t;
+        titleUs = us;
+    }
+
+    /** 필터 느낌: 프레임 색 보정 + 비네팅. */
+    void setLook(Filters.Filter f) {
+        frameFilter = f == null ? null : new android.graphics.ColorMatrixColorFilter(LiveLook.matrix(f));
+        vignette = f == null ? 0 : f.vignette;
+        invalidate();
+    }
+
+    void setCover(float a) {
+        coverAlpha = a;
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
-        canvas.drawColor(0xFF000000);
-        if (project == null || clip == null) return;
+        if (!live) canvas.drawColor(0xFF000000);
+        if (project == null) return;
         RectF out = outRect();
         canvas.save();
         canvas.clipRect(out);
-        if (frame != null) {
+        if (frame != null && !live) {
             float fw = frame.getWidth(), fh = frame.getHeight();
             float s = project.fill ? Math.max(out.width() / fw, out.height() / fh)
                     : Math.min(out.width() / fw, out.height() / fh);
             float dw = fw * s, dh = fh * s;
             RectF dst = new RectF(out.centerX() - dw / 2, out.centerY() - dh / 2, out.centerX() + dw / 2,
                     out.centerY() + dh / 2);
+            paint.setColorFilter(frameFilter);
             canvas.drawBitmap(frame, null, dst, paint);
+            paint.setColorFilter(null);
+        }
+        if (vignette > 0.01f) {
+            float r = (float) Math.hypot(out.width(), out.height()) / 2f;
+            Paint vp = new Paint();
+            vp.setShader(new android.graphics.RadialGradient(out.centerX(), out.centerY(), r,
+                    new int[]{0x00000000, 0x00000000, Math.round(255 * Math.min(1f, vignette * 1.4f)) << 24},
+                    new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawRect(out, vp);
+        }
+        if (coverAlpha > 0.01f) {
+            Paint cp = new Paint();
+            cp.setColor(Math.round(255 * Math.min(1f, coverAlpha)) << 24);
+            canvas.drawRect(out, cp);
         }
         if (project.letterbox) {
             float visibleH = project.portrait ? out.width() * 1.25f : out.width() / 2.39f;
@@ -131,41 +175,69 @@ final class OverlayPreviewView extends View {
         }
         hitRects.clear();
         float shortSide = Math.min(out.width(), out.height());
-        for (Project.Sticker s : clip.stickers) {
-            boolean visible = timeUs >= s.startUs && timeUs < clip.stickerEnd(s);
-            if (!visible && s != selected) continue;
-            Bitmap b = stickers == null ? null : stickers.get(s);
-            float w = s.scale * shortSide;
-            float h = b == null ? w : w * b.getHeight() / b.getWidth();
-            RectF r = place(out, s.x, s.y, w, h);
-            paint.setAlpha(visible ? 255 : 110);
-            if (b != null) canvas.drawBitmap(b, null, r, paint);
-            else canvas.drawRect(r, outline);
-            paint.setAlpha(255);
-            hitRects.put(s, r);
-            if (s == selected) canvas.drawRect(r, outline);
-        }
-        for (Project.TextItem t : clip.texts) {
-            boolean visible = timeUs >= t.startUs && timeUs < clip.textEnd(t);
-            if ((!visible && t != selected) || t.text == null || t.text.trim().isEmpty()) continue;
-            float size = Project.TEXT_SIZES[Math.max(0, Math.min(Project.TEXT_SIZES.length - 1, t.size))] * shortSide;
-            int maxW = Math.max(1, Math.round(out.width() * 0.88f));
-            String key = t.font + "|" + size + "|" + t.color + "|" + t.style + "|" + maxW + "|" + t.text;
-            Bitmap b = textCache.get(key);
-            if (b == null) {
-                b = textOverlay.render(t.text.trim(), VlogFonts.get(getContext().getAssets(), t.font), size, maxW,
-                        t.color, t.style);
-                if (b == null) continue;
-                textCache.put(key, b);
+        if (clip != null) {
+            for (Project.Sticker s : clip.stickers) {
+                boolean visible = timeUs >= s.startUs && timeUs < clip.stickerEnd(s);
+                if (!visible && (live || s != selected)) continue;
+                Bitmap b = stickers == null ? null : stickers.get(s);
+                float w = s.scale * shortSide;
+                float h = b == null ? w : w * b.getHeight() / b.getWidth();
+                RectF r = place(out, s.x, s.y, w, h);
+                if (live) {   // 내보내기처럼 톡 튀어나오기
+                    float k = Math.min(1f, (timeUs - s.startUs) / 250_000f);
+                    float sc = 0.6f + 0.4f * k;
+                    r = new RectF(r.centerX() - r.width() * sc / 2, r.centerY() - r.height() * sc / 2,
+                            r.centerX() + r.width() * sc / 2, r.centerY() + r.height() * sc / 2);
+                    paint.setAlpha(Math.round(255 * k));
+                } else {
+                    paint.setAlpha(visible ? 255 : 110);
+                }
+                if (b != null) canvas.drawBitmap(b, null, r, paint);
+                else if (!live) canvas.drawRect(r, outline);
+                paint.setAlpha(255);
+                hitRects.put(s, r);
+                if (s == selected && !live) canvas.drawRect(r, outline);
             }
-            RectF r = place(out, t.x, t.y, b.getWidth(), b.getHeight());
-            paint.setAlpha(visible ? 255 : 110);
-            canvas.drawBitmap(b, null, r, paint);
-            paint.setAlpha(255);
-            hitRects.put(t, r);
-            if (t == selected) canvas.drawRect(r, outline);
+            for (Project.TextItem t : clip.texts) {
+                boolean visible = timeUs >= t.startUs && timeUs < clip.textEnd(t);
+                if (!visible && (live || t != selected)) continue;
+                float frac = Project.TEXT_SIZES[Math.max(0, Math.min(Project.TEXT_SIZES.length - 1, t.size))];
+                drawText(canvas, out, t, frac, timeUs - t.startUs, clip.textEnd(t) - timeUs, visible);
+            }
+        }
+        if (live && title != null && titleUs < 4_000_000) {
+            drawText(canvas, out, title, 0.09f, titleUs, 4_000_000 - titleUs, true);
         }
         canvas.restore();
+    }
+
+    private void drawText(Canvas canvas, RectF out, Project.TextItem t, float sizeFrac, long sinceUs, long untilEndUs,
+                          boolean visible) {
+        if (t.text == null || t.text.trim().isEmpty()) return;
+        String text = t.text.trim();
+        float alpha = visible ? 1f : 0.43f;
+        if (live) {
+            text = TextOverlay.visibleText(text, sinceUs, t.typing);
+            if (text.isEmpty()) return;
+            if (!t.typing) alpha = Math.min(1f, sinceUs / (float) FADE_US);
+            alpha = Math.min(alpha, Math.max(0f, untilEndUs / (float) FADE_US));
+        }
+        float shortSide = Math.min(out.width(), out.height());
+        float size = sizeFrac * shortSide;
+        int maxW = Math.max(1, Math.round(out.width() * 0.88f));
+        String key = t.font + "|" + size + "|" + t.color + "|" + t.style + "|" + maxW + "|" + text;
+        Bitmap b = textCache.get(key);
+        if (b == null) {
+            b = textOverlay.render(text, VlogFonts.get(getContext().getAssets(), t.font), size, maxW, t.color, t.style);
+            if (b == null) return;
+            textCache.put(key, b);
+        }
+        RectF r = place(out, t.x, t.y, b.getWidth(), b.getHeight());
+        paint.setAlpha(Math.round(255 * alpha));
+        canvas.drawBitmap(b, null, r, paint);
+        paint.setAlpha(255);
+        hitRects.put(t, r);
+        if (t == selected && !live) canvas.drawRect(r, outline);
     }
 
     /** 내보내기와 같은 규칙: 가운데 (x, y), 화면 밖으로 나가지 않게. */
@@ -178,7 +250,7 @@ final class OverlayPreviewView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        if (project == null) return false;
+        if (project == null || clip == null || live) return false;
         scaleDetector.onTouchEvent(e);
         RectF out = outRect();
         switch (e.getActionMasked()) {

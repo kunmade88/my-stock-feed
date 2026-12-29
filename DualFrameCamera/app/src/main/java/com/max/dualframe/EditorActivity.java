@@ -56,6 +56,7 @@ public class EditorActivity extends Activity {
     private ProgressBar progressBar;
     private View progressBox;
     private VlogExporter exporter;
+    private LivePreview live;
     private String undoJson;
 
     @Override
@@ -66,21 +67,19 @@ public class EditorActivity extends Activity {
 
         LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.BG);
-        root.addView(Ui.topBar(this, "브이로그 만들기", v -> finish(), "⚙ 설정", v -> showSettings(null)));
+        root.addView(Ui.topBar(this, "브이로그 만들기", v -> finish(), "✨ AI 편집", v -> startAi()));
+        live = new LivePreview(this);
+        root.addView(live);
 
         // 클립 줄
         clipStrip = Ui.row(this);
         clipStrip.setPadding(pad, 0, pad, 0);
         android.widget.HorizontalScrollView strip = Ui.scroll(this, clipStrip);
         root.addView(strip);
-        summary = Ui.label(this, "", 12, Ui.MUTED);
-        summary.setPadding(pad, Ui.dp(this, 6), pad, 0);
+        summary = Ui.label(this, "", 11, Ui.MUTED);
+        summary.setPadding(pad, Ui.dp(this, 4), pad, Ui.dp(this, 2));
         root.addView(summary);
 
-        TextView ai = Ui.bigButton(this, "✨  AI 자동편집", Ui.ACCENT, 0xFF111111, v -> startAi());
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46));
-        alp.setMargins(pad, Ui.dp(this, 10), pad, Ui.dp(this, 4));
-        root.addView(ai, alp);
 
         tabBox = new FrameLayout(this);
         tabBox.setPadding(Ui.dp(this, 2), 0, 0, 0);
@@ -108,7 +107,7 @@ public class EditorActivity extends Activity {
 
         LinearLayout bottom = Ui.row(this);
         bottom.setPadding(pad, Ui.dp(this, 10), pad, Ui.dp(this, 14));
-        TextView previewButton = Ui.bigButton(this, "▶  미리보기", Ui.CARD2, Color.WHITE, v -> {
+        TextView previewButton = Ui.bigButton(this, "정밀 미리보기", Ui.CARD2, Color.WHITE, v -> {
             if (exporter == null) PreviewLauncher.start(this, project, -1, REQ_PREVIEW);
         });
         bottom.addView(previewButton, new LinearLayout.LayoutParams(0, Ui.dp(this, 54), 1f));
@@ -139,10 +138,12 @@ public class EditorActivity extends Activity {
     protected void onPause() {
         super.onPause();
         project.save(this);
+        live.pause();
     }
 
     @Override
     protected void onDestroy() {
+        live.release();
         if (exporter != null) exporter.cancel();
         loader.shutdownNow();
         super.onDestroy();
@@ -153,6 +154,11 @@ public class EditorActivity extends Activity {
         renderPanel();
     }
 
+    /** 위쪽 실시간 미리보기에 지금 편집 내용을 반영. */
+    private void refreshLive() {
+        if (live != null) live.refresh(project);
+    }
+
     private void renderPanel() {
         tabBox.removeAllViews();
         tabBox.addView(Ui.tabs(this, new String[]{"스타일", "제목", "음악", "썸네일"}, tab, i -> {
@@ -160,6 +166,7 @@ public class EditorActivity extends Activity {
             renderPanel();
         }));
         panel.removeAllViews();
+        refreshLive();
         switch (tab) {
             case TAB_STYLE: renderStyle(); break;
             case TAB_TITLE: renderTitle(); break;
@@ -172,11 +179,12 @@ public class EditorActivity extends Activity {
 
     private void renderClips() {
         clipStrip.removeAllViews();
+        refreshLive();
         long total = project.totalUs();
         summary.setText(project.clips.isEmpty()
                 ? "＋를 눌러 영상·사진을 여러 개 골라 보세요. 촬영 순서대로 정렬됩니다."
                 : "클립 " + project.clips.size() + "개 · 총 " + Ui.clock(total) + "   (누르면 편집, 길게 누르면 순서·삭제)");
-        int size = Ui.dp(this, 92);
+        int size = Ui.dp(this, 72);
         for (int i = 0; i < project.clips.size(); i++) {
             Project.Clip c = project.clips.get(i);
             int index = i;
@@ -378,7 +386,7 @@ public class EditorActivity extends Activity {
         e.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) { project.title = s.toString(); }
+            @Override public void afterTextChanged(Editable s) { project.title = s.toString(); refreshLive(); }
         });
         card.addView(e);
         TextStyleUi.addControls(this, card, new TextStyleUi.Target() {
@@ -417,9 +425,9 @@ public class EditorActivity extends Activity {
         }
         bgm.addView(Ui.scroll(this, r));
         bgm.addView(Ui.slider(this, "음악", 100, Math.round(project.bgmVolume * 100),
-                (v, u) -> project.bgmVolume = v / 100f, v -> v + "%"));
+                (v, u) -> { project.bgmVolume = v / 100f; refreshLive(); }, v -> v + "%"));
         bgm.addView(Ui.slider(this, "원본 소리", 100, Math.round(project.originalVolume * 100),
-                (v, u) -> project.originalVolume = v / 100f, v -> v + "%"));
+                (v, u) -> { project.originalVolume = v / 100f; refreshLive(); }, v -> v + "%"));
         bgm.addView(Ui.hint(this, "영상 길이에 맞춰 반복되고, 처음과 끝은 자연스럽게 커지고 줄어듭니다. "
                 + "무료 음악은 유튜브 오디오 보관함 등에서 받으세요."));
         panel.addView(bgm);
@@ -438,7 +446,7 @@ public class EditorActivity extends Activity {
         for (Project.Sfx s : list) {
             LinearLayout row = Ui.row(this);
             LinearLayout slider = Ui.slider(this, shorten(s.name, 8), (int) (total / 100_000),
-                    (int) (Math.min(s.atUs, total) / 100_000), (v, u) -> s.atUs = v * 100_000L, v -> Ui.clock(v * 100_000L));
+                    (int) (Math.min(s.atUs, total) / 100_000), (v, u) -> { s.atUs = v * 100_000L; if (!u) refreshLive(); }, v -> Ui.clock(v * 100_000L));
             row.addView(slider, Ui.weight(1));
             row.addView(smallButton("✕", v -> { project.sfx.remove(s); renderPanel(); }));
             sfxCard.addView(row);
@@ -588,6 +596,7 @@ public class EditorActivity extends Activity {
                 .setView(box)
                 .setPositiveButton("시작", (d, w) -> runAi(key, wish.getText().toString()))
                 .setNegativeButton("취소", null)
+                .setNeutralButton("API 키 설정", (d, w) -> showSettings(null))
                 .show();
     }
 
