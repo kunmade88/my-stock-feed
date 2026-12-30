@@ -59,6 +59,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
     private boolean recording;
     private boolean saving;
     private long recordStartMs;
+    private DualRecorder activeRecorder;
+    private TextView pauseButton;
+    private boolean recPaused;
+    private long pausedAtMs, pausedTotalMs;
 
     // 사용자 설정 (앱을 다시 열어도 유지)
     private int previewMode;
@@ -115,8 +119,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         @Override
         public void run() {
             if (!recording) return;
-            long sec = (SystemClock.elapsedRealtime() - recordStartMs) / 1000;
-            status.setText(String.format(Locale.US, "● REC  %02d:%02d", sec / 60, sec % 60));
+            long now = SystemClock.elapsedRealtime();
+            long sec = (now - recordStartMs - pausedTotalMs - (recPaused ? now - pausedAtMs : 0)) / 1000;
+            String t = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60);
+            if (recPaused) {
+                // 깜빡이는 일시정지 표시
+                boolean on = (now / 500) % 2 == 0;
+                status.setText((on ? "❚❚ 일시정지  " : "     일시정지  ") + t);
+            } else {
+                status.setText("● REC  " + t);
+            }
             main.postDelayed(this, 500);
         }
     };
@@ -163,6 +175,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
 
         recordButton = findViewById(R.id.record);
         recordButton.setOnClickListener(v -> onRecordPressed());
+        pauseButton = findViewById(R.id.pause);
+        pauseButton.setOnClickListener(v -> togglePause());
         photoButton = findViewById(R.id.photo);
         photoButton.setOnClickListener(v -> onPhotoPressed());
         findViewById(R.id.editor).setOnClickListener(v -> {
@@ -444,6 +458,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    /** 녹화 일시정지 ↔ 계속. 같은 파일에 이어서 기록된다. */
+    private void togglePause() {
+        if (!recording || activeRecorder == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (recPaused) {
+            activeRecorder.resume();
+            recPaused = false;
+            pausedTotalMs += now - pausedAtMs;
+            pauseButton.setSelected(false);
+            pauseButton.setText("❚❚");
+            pauseButton.setTextColor(0xFFFFFFFF);
+            pauseButton.setContentDescription("일시정지");
+        } else {
+            activeRecorder.pause();
+            recPaused = true;
+            pausedAtMs = now;
+            pauseButton.setSelected(true);
+            pauseButton.setText("▶");
+            pauseButton.setTextColor(0xFF1A1A1A);
+            pauseButton.setContentDescription("계속 녹화");
+            Toast.makeText(this, "일시정지 · ▶ 를 누르면 같은 영상에 이어서 찍힙니다", Toast.LENGTH_SHORT).show();
+        }
+        main.removeCallbacks(ticker);
+        main.post(ticker);
+    }
+
     private void runWithTimer(Runnable shot) {
         if (timerSeconds <= 0) {
             shot.run();
@@ -497,6 +537,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         try {
             DualRecorder recorder = DualRecorder.create(this, audio, this);
             pipeline.startRecording(recorder);
+            activeRecorder = recorder;
         } catch (Exception e) {
             Log.e(TAG, "record start failed", e);
             Toast.makeText(this, "녹화 시작 실패: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -506,6 +547,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         recordButton.setSelected(true);
         switchButton.setEnabled(false);
         recordStartMs = SystemClock.elapsedRealtime();
+        recPaused = false;
+        pausedTotalMs = 0;
+        pauseButton.setSelected(false);
+        pauseButton.setText("❚❚");
+        pauseButton.setTextColor(0xFFFFFFFF);
+        pauseButton.setVisibility(View.VISIBLE);
         main.post(ticker);
     }
 
@@ -513,6 +560,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
         if (!recording) return;
         recording = false;
         saving = true;
+        if (recPaused && activeRecorder != null) activeRecorder.resume();   // 쉬던 중 정지해도 그대로 저장
+        recPaused = false;
+        activeRecorder = null;
+        pauseButton.setVisibility(View.GONE);
         recordButton.setSelected(false);
         recordButton.setEnabled(false);
         status.setText("저장 중…");
@@ -528,6 +579,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback,
             // GL 스레드에서 시작 자체가 실패한 경우
             recording = false;
             recordButton.setSelected(false);
+            activeRecorder = null;
+            recPaused = false;
+            pauseButton.setVisibility(View.GONE);
             Toast.makeText(this, "녹화를 시작하지 못했습니다", Toast.LENGTH_LONG).show();
         } else if (saved == 2) {
             Toast.makeText(this, "16:9 · 9:16 두 영상 저장 완료 (Movies/DualFrame)", Toast.LENGTH_LONG).show();

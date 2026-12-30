@@ -438,10 +438,11 @@ final class Pipeline implements SurfaceTexture.OnFrameAvailableListener {
         if (r == null) return;
         try {
             // 오디오와 같은 System.nanoTime() 기준으로 맞춘다.
-            long ptsNs = realtimeTimestamps
+            long rawNs = realtimeTimestamps
                     ? ts - (SystemClock.elapsedRealtimeNanos() - System.nanoTime())
                     : ts;
-            if (ptsNs <= lastPtsNs) return;
+            long ptsNs = r.adjustNs(rawNs);   // 일시정지 중이면 -1
+            if (ptsNs < 0 || ptsNs <= lastPtsNs) return;
             lastPtsNs = ptsNs;
             for (int i = 0; i < r.encoders.length; i++) {
                 VideoEncoder enc = r.encoders[i];

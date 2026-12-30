@@ -47,7 +47,17 @@ final class DualRecorder implements AudioCapture.VideoClock, MuxerSink.Listener 
         try {
             if (withAudio) {
                 try {
-                    audio = new AudioCapture(sinks, () -> self[0].firstVideoPtsUs());
+                    audio = new AudioCapture(sinks, new AudioCapture.VideoClock() {
+                        @Override
+                        public long firstVideoPtsUs() {
+                            return self[0].firstVideoPtsUs();
+                        }
+
+                        @Override
+                        public long adjustNs(long rawNs) {
+                            return self[0].adjustNs(rawNs);
+                        }
+                    });
                 } catch (IOException | RuntimeException e) {
                     Log.w(TAG, "audio unavailable, recording video only", e);
                     audio = null;
@@ -73,6 +83,43 @@ final class DualRecorder implements AudioCapture.VideoClock, MuxerSink.Listener 
     /** GL 스레드가 인코더 Surface를 준비한 뒤 호출. */
     void startAudio() {
         if (audio != null) audio.start();
+    }
+
+    // ---------------- 일시정지 ----------------
+    // 기준 시계는 System.nanoTime(). 쉬는 동안의 영상 프레임·소리는 버리고,
+    // 다시 시작하면 그동안 쉰 시간만큼 타임스탬프를 당겨 한 파일 안에서 끊김 없이 이어지게 한다.
+    private boolean paused;
+    private long pauseStartNs;
+    private long pausedTotalNs;
+    private long resumedAtNs = Long.MIN_VALUE;
+
+    synchronized void pause() {
+        if (paused) return;
+        paused = true;
+        pauseStartNs = System.nanoTime();
+    }
+
+    synchronized void resume() {
+        if (!paused) return;
+        long now = System.nanoTime();
+        pausedTotalNs += now - pauseStartNs;
+        resumedAtNs = now;
+        paused = false;
+    }
+
+    synchronized boolean isPaused() {
+        return paused;
+    }
+
+    /**
+     * 원래 시각(ns, nanoTime 기준)을 저장용 시각으로 바꾼다.
+     * 일시정지 중이거나 재개 이전에 찍힌 것이면 -1(버림).
+     */
+    @Override
+    public synchronized long adjustNs(long rawNs) {
+        if (paused && rawNs >= pauseStartNs) return -1;
+        if (rawNs < resumedAtNs) return -1;
+        return rawNs - pausedTotalNs;
     }
 
     /** GL 스레드: 프레임을 인코더에 넣을 때마다. */

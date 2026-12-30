@@ -145,4 +145,21 @@
         android:layout_marginBottom="36dp"
         android:background="@drawable/record_button"
         android:contentDescription="녹화" />
+
+    <!-- 녹화 중에만 보이는 일시정지/계속 버튼 (녹화 버튼 왼쪽) -->
+    <TextView
+        android:id="@+id/pause"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="46dp"
+        android:translationX="-84dp"
+        android:background="@drawable/pause_button"
+        android:contentDescription="일시정지"
+        android:gravity="center"
+        android:text="❚❚"
+        android:textColor="#FFFFFF"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 </FrameLayout>

@@ -17,6 +17,11 @@ final class AudioCapture implements Runnable {
     interface VideoClock {
         /** 첫 영상 프레임 PTS(us). 아직 없으면 -1. */
         long firstVideoPtsUs();
+
+        /** 원래 시각(ns)을 저장용 시각으로. 일시정지로 버릴 소리면 -1. */
+        default long adjustNs(long rawNs) {
+            return rawNs;
+        }
     }
 
     private static final String TAG = "AudioCapture";
@@ -86,22 +91,33 @@ final class AudioCapture implements Runnable {
         long totalSamples = 0;
         try {
             record.startRecording();
+            ByteBuffer scratch = ByteBuffer.allocateDirect(4096);
+            long lastPtsUs = -1;
             while (!stopRequested) {
-                int in = codec.dequeueInputBuffer(10_000);
-                if (in >= 0) {
-                    ByteBuffer buf = codec.getInputBuffer(in);
-                    buf.clear();
-                    int n = record.read(buf, Math.min(buf.capacity(), 4096));
-                    if (n > 0) {
-                        int samples = n / 2;
-                        if (startNs < 0) {
-                            startNs = System.nanoTime() - samples * 1_000_000_000L / SAMPLE_RATE;
+                // 소리를 먼저 읽고(마이크 버퍼가 넘치지 않게), 시각을 보고 버릴지 정한다.
+                scratch.clear();
+                int n = record.read(scratch, 4096);
+                if (n > 0) {
+                    int samples = n / 2;
+                    if (startNs < 0) {
+                        startNs = System.nanoTime() - samples * 1_000_000_000L / SAMPLE_RATE;
+                    }
+                    long rawNs = startNs + totalSamples * 1_000_000_000L / SAMPLE_RATE;
+                    totalSamples += samples;
+                    long adj = clock.adjustNs(rawNs);
+                    if (adj >= 0 && adj / 1000 > lastPtsUs) {
+                        int in = codec.dequeueInputBuffer(10_000);
+                        if (in >= 0) {
+                            ByteBuffer buf = codec.getInputBuffer(in);
+                            buf.clear();
+                            scratch.limit(n);
+                            scratch.position(0);
+                            if (buf.remaining() < n) scratch.limit(buf.remaining());
+                            int len = scratch.remaining();
+                            buf.put(scratch);
+                            lastPtsUs = adj / 1000;
+                            codec.queueInputBuffer(in, 0, len, lastPtsUs, 0);
                         }
-                        long ptsUs = startNs / 1000 + totalSamples * 1_000_000L / SAMPLE_RATE;
-                        totalSamples += samples;
-                        codec.queueInputBuffer(in, 0, n, ptsUs, 0);
-                    } else {
-                        codec.queueInputBuffer(in, 0, 0, 0, 0);
                     }
                 }
                 drain(false);
@@ -112,7 +128,7 @@ final class AudioCapture implements Runnable {
                 if (in < 0) drain(false);
             }
             if (in >= 0) {
-                long lastUs = startNs < 0 ? 0 : startNs / 1000 + totalSamples * 1_000_000L / SAMPLE_RATE;
+                long lastUs = Math.max(0, lastPtsUs + 1000);
                 codec.queueInputBuffer(in, 0, 0, lastUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                 drain(true);
             }
